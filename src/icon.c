@@ -170,11 +170,59 @@ static bool gkf_has(GKeyFile *kf, const char *group, const char *key) {
     return g_key_file_has_key(kf, group, key, NULL);
 }
 
-/* Recursively resolve an icon file path per the freedesktop icon theme spec.
- * `dir` = base icon directory (contains index.theme), `theme` = theme name,
- * `name` = icon name (may already contain a path or extension). */
+/* Parse the effective pixel size of an icon theme directory. Reads the
+ * `Size` and `Scale` keys from index.theme when available, falling back to
+ * parsing the directory name (e.g. "48x48@2"). Returns 0 if unknown. */
+static int parse_dir_size(const char *d, GKeyFile *kf) {
+    int size = 0;
+    if (kf) {
+        char *s = g_key_file_get_string(kf, d, "Size", NULL);
+        if (s) {
+            size = atoi(s);
+            g_free(s);
+        }
+    }
+    if (size > 0 && kf) {
+        char *scale = g_key_file_get_string(kf, d, "Scale", NULL);
+        if (scale) {
+            size *= atoi(scale);
+            g_free(scale);
+        }
+    }
+    if (size <= 0) {
+        /* Fallback: parse a leading dimension from the dir name. */
+        const char *p = d;
+        int n = 0;
+        while (*p >= '0' && *p <= '9') {
+            n = n * 10 + (*p - '0');
+            p++;
+        }
+        if (n > 0) {
+            size = n;
+            if (*p == '@' && p[1] == '2') size *= 2;
+        }
+    }
+    return size > 0 ? size : 0;
+}
+
+/* Score an icon candidate against the requested size. Higher is better:
+ *   - scalable/vector (SVG) is always best (infinitely sharp),
+ *   - raster at or above the target size beats anything smaller,
+ *   - among those, the closest to the target wins,
+ *   - if everything is smaller, the largest available wins. */
+static int score_icon_candidate(const char *path, int dir_size, int target_size) {
+    if (g_str_has_suffix(path, ".svg")) return 1000000;
+    if (dir_size <= 0) return 1; /* unknown size: lowest priority */
+    if (dir_size >= target_size) return 1000 - (dir_size - target_size);
+    return dir_size;
+}
+
+/* Recursively resolve an icon file path per the freedesktop icon theme spec,
+ * choosing the best-sized variant for `target_size` instead of the first
+ * match. `dir` = base icon directory (contains index.theme). */
 static char *lookup_icon_file(const char *dir, const char *theme, const char *name,
-                              const WaydockConfig *cfg, int depth) {
+                              const WaydockConfig *cfg, int target_size,
+                              int depth) {
     if (depth > 10) return NULL;
 
     /* If name is an absolute path, use it directly. */
@@ -182,7 +230,7 @@ static char *lookup_icon_file(const char *dir, const char *theme, const char *na
         return g_file_test(name, G_FILE_TEST_IS_REGULAR) ? g_strdup(name) : NULL;
     }
 
-    /* If name has an extension, don't try variant suffixes. */
+    /* If name has a recognized extension, don't try variant suffixes. */
     char *ext = strrchr(name, '.');
     bool has_ext = ext && (strcmp(ext, ".png") == 0 || strcmp(ext, ".svg") == 0 ||
                            strcmp(ext, ".xpm") == 0);
@@ -199,6 +247,7 @@ static char *lookup_icon_file(const char *dir, const char *theme, const char *na
 
     char **dirs = g_strsplit(directories, ",", -1);
     char *result = NULL;
+    int best_score = -1;
 
     /* Build the candidate suffixes. For symbolic, prefer -symbolic. */
     const char *suffixes[4];
@@ -208,24 +257,49 @@ static char *lookup_icon_file(const char *dir, const char *theme, const char *na
     }
     suffixes[nsuf++] = "";
 
-    for (int i = 0; dirs[i] && !result; i++) {
+    for (int i = 0; dirs[i]; i++) {
         char *d = g_strstrip(dirs[i]);
+        int dir_size = parse_dir_size(d, kf);
 
-        for (int s = 0; s < nsuf && !result; s++) {
+        for (int s = 0; s < nsuf; s++) {
             const char *suffix = suffixes[s];
             char *base = g_strdup_printf("%s%s", name, suffix);
-            /* try svg then png */
-            const char *exts[] = {".svg", ".png", ".xpm", NULL};
+
             if (has_ext) {
                 char *cand = g_build_filename(dir, theme, d, base, NULL);
-                if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) result = cand;
-                else g_free(cand);
+                if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) {
+                    int score = score_icon_candidate(cand, dir_size, target_size);
+                    /* A preferred (symbolic) suffix wins ties. */
+                    if (s == 0) score += 1;
+                    if (score > best_score) {
+                        if (result) g_free(result);
+                        result = cand;
+                        best_score = score;
+                    } else {
+                        g_free(cand);
+                    }
+                } else {
+                    g_free(cand);
+                }
             } else {
-                for (int e = 0; exts[e] && !result; e++) {
+                const char *exts[] = {".svg", ".png", ".xpm", NULL};
+                for (int e = 0; exts[e]; e++) {
                     char *fn = g_strdup_printf("%s%s", base, exts[e]);
                     char *cand = g_build_filename(dir, theme, d, fn, NULL);
-                    if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) result = cand;
-                    else g_free(cand);
+                    if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) {
+                        int score = score_icon_candidate(cand, dir_size, target_size);
+                        /* A preferred (symbolic) suffix wins ties. */
+                        if (s == 0) score += 1;
+                        if (score > best_score) {
+                            if (result) g_free(result);
+                            result = cand;
+                            best_score = score;
+                        } else {
+                            g_free(cand);
+                        }
+                    } else {
+                        g_free(cand);
+                    }
                     g_free(fn);
                 }
             }
@@ -243,7 +317,7 @@ static char *lookup_icon_file(const char *dir, const char *theme, const char *na
         for (int i = 0; parents[i] && !result; i++) {
             char *p = g_strstrip(parents[i]);
             if (strcmp(p, theme) == 0) continue;
-            result = lookup_icon_file(dir, p, name, cfg, depth + 1);
+            result = lookup_icon_file(dir, p, name, cfg, target_size, depth + 1);
         }
         g_strfreev(parents);
         g_free(inherits);
@@ -251,7 +325,7 @@ static char *lookup_icon_file(const char *dir, const char *theme, const char *na
 
     /* Fall back to hicolor. */
     if (!result && strcmp(theme, "hicolor") != 0) {
-        result = lookup_icon_file(dir, "hicolor", name, cfg, depth + 1);
+        result = lookup_icon_file(dir, "hicolor", name, cfg, target_size, depth + 1);
     }
 
     if (kf) g_key_file_free(kf);
@@ -332,7 +406,10 @@ cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
                            const char *name, int size) {
     if (!theme || !theme->base_dir || !name || !*name) return NULL;
 
-    char *file = lookup_icon_file(theme->base_dir, theme->theme, name, cfg, 0);
+    /* Look up the icon at the requested (already scale-adjusted) size so a
+     * sufficiently large variant is chosen instead of a small one being
+     * stretched. */
+    char *file = lookup_icon_file(theme->base_dir, theme->theme, name, cfg, size, 0);
     if (!file) return NULL;
     cairo_surface_t *s = icon_load_path(file, size);
     g_free(file);
