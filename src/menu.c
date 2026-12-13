@@ -52,7 +52,11 @@ static void menu_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
 
 static void menu_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
     (void)data;
-    zwlr_layer_surface_v1_destroy(ls);
+    (void)ls;
+    /* Compositor closed the surface. In normal operation this only happens
+     * when we destroy it ourselves (via menu_teardown_surface), at which
+     * point the listener is already detached. Keep this a no-op to avoid
+     * dangling-pointer games. */
 }
 
 static const struct zwlr_layer_surface_v1_listener menu_layer_listener = {
@@ -61,6 +65,54 @@ static const struct zwlr_layer_surface_v1_listener menu_layer_listener = {
 };
 
 /* ---------------- lifecycle ---------------- */
+
+/* Create the layer surface for a popup instance. Called on every show after
+ * a hide: destroying the old surface is the only way to guarantee that a
+ * compositor (notably niri) cannot keep a stale popup buffer mapped at a
+ * wrong position. */
+static bool menu_create_surface(WdMenu *m) {
+    if (m->surface) return true;
+    m->surface = wl_compositor_create_surface(m->wl->compositor);
+    m->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+        m->wl->layer_shell, m->surface, m->wl->output,
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-menu");
+    if (!m->layer_surface) {
+        wl_surface_destroy(m->surface);
+        m->surface = NULL;
+        return false;
+    }
+    zwlr_layer_surface_v1_add_listener(m->layer_surface, &menu_layer_listener, m);
+    zwlr_layer_surface_v1_set_exclusive_zone(m->layer_surface, -1);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        m->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    return true;
+}
+
+/* Tear down the current popup surface and its buffer completely. */
+static void menu_teardown_surface(WdMenu *m) {
+    if (m->buffer) {
+        /* A buffer cannot be destroyed while the compositor still holds it;
+         * wl_buffer_destroy queues the release internally in libwayland, so
+         * this is safe after the surface itself is destroyed. */
+        wl_buffer_destroy(m->buffer);
+        m->buffer = NULL;
+    }
+    if (m->shm_data) {
+        munmap(m->shm_data, m->shm_size);
+        m->shm_data = NULL;
+        m->shm_size = 0;
+    }
+    if (m->layer_surface) {
+        zwlr_layer_surface_v1_destroy(m->layer_surface);
+        m->layer_surface = NULL;
+    }
+    if (m->surface) {
+        wl_surface_destroy(m->surface);
+        m->surface = NULL;
+    }
+    m->configured = false;
+}
+
 bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
                WdToplevelState *toplevels) {
     memset(m, 0, sizeof(*m));
@@ -68,30 +120,12 @@ bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
     m->cfg = cfg;
     m->toplevels = toplevels;
     m->hover_index = -1;
-
-    m->surface = wl_compositor_create_surface(wl->compositor);
-    m->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        wl->layer_shell, m->surface, wl->output,
-        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-menu");
-    zwlr_layer_surface_v1_add_listener(m->layer_surface, &menu_layer_listener, m);
-    zwlr_layer_surface_v1_set_exclusive_zone(m->layer_surface, -1);
-    /* Mark as an interactive popup so compositors stack it above regular
-     * windows; ON_DEMAND does not steal keyboard focus (mouse-only menu). */
-    zwlr_layer_surface_v1_set_keyboard_interactivity(
-        m->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
-    /* Hidden initially: zero size, not mapped. */
-    zwlr_layer_surface_v1_set_size(m->layer_surface, 1, 1);
-    zwlr_layer_surface_v1_set_anchor(m->layer_surface,
-                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
-    wl_surface_commit(m->surface);
+    /* Surfaces are created lazily on show(). */
     return true;
 }
 
 void menu_destroy(WdMenu *m) {
-    if (m->buffer) wl_buffer_destroy(m->buffer);
-    if (m->shm_data) munmap(m->shm_data, m->shm_size);
-    if (m->layer_surface) zwlr_layer_surface_v1_destroy(m->layer_surface);
-    if (m->surface) wl_surface_destroy(m->surface);
+    menu_teardown_surface(m);
     free(m->app_id);
     memset(m, 0, sizeof(*m));
 }
@@ -119,12 +153,17 @@ static int menu_measure_width(WdMenu *m) {
 
 void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     (void)anchor_y; /* placement uses output-relative geometry below */
-    free(m->app_id);
-    m->app_id = strdup(app_id ? app_id : "");
-
     m->window_count = toplevel_collect_matching(m->toplevels, app_id,
                                                 m->windows, WD_MENU_MAX_ITEMS);
     if (m->window_count <= 0) return;  /* nothing to show */
+
+    /* Always start with a fresh surface: any previous popup was fully torn
+     * down on hide, so no stale content can survive. */
+    menu_teardown_surface(m);
+    if (!menu_create_surface(m)) return;
+
+    free(m->app_id);
+    m->app_id = strdup(app_id ? app_id : "");
 
     m->anchor_x = anchor_x;
     m->hover_index = -1;
@@ -141,27 +180,36 @@ void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     int margin_left = 0, margin_right = 0, margin_top = 0, margin_bottom = 0;
     uint32_t anchor = 0;
 
+    /* IMPORTANT (wlr-layer-shell spec): margins for edges that are NOT
+     * anchored have NO EFFECT -- the compositor centers the surface on that
+     * axis instead. So we must anchor BOTH the dock's edge AND one edge of
+     * the free axis, otherwise margin_left/right/top is ignored and the
+     * popup lands at the screen center or a wrong place. */
     switch (m->cfg->position) {
     case WD_POS_TOP:
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
         margin_top = m->cfg->thickness + m->cfg->margin + MENU_GAP;
-        margin_left = anchor_x - w / 2;
+        margin_left = anchor_x - w / 2; /* absolute x of the icon */
         break;
     case WD_POS_LEFT:
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
         margin_left = m->cfg->thickness + m->cfg->margin + MENU_GAP;
-        margin_top = anchor_x - h / 2; /* anchor_x reused as vertical center */
+        margin_top = anchor_x - h / 2; /* absolute y of the icon */
         break;
     case WD_POS_RIGHT:
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
         margin_right = m->cfg->thickness + m->cfg->margin + MENU_GAP;
         margin_top = anchor_x - h / 2;
         break;
     case WD_POS_BOTTOM:
     default:
-        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM;
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
         margin_bottom = m->cfg->thickness + m->cfg->margin + MENU_GAP;
-        margin_left = anchor_x - w / 2;
+        margin_left = anchor_x - w / 2; /* absolute x of the icon */
         break;
     }
 
@@ -187,20 +235,13 @@ void menu_hide(WdMenu *m) {
     m->visible = false;
     m->has_pointer = false;
     m->hover_index = -1;
-    m->window_count = 0; /* stale pointers must not be drawn by a late render */
+    m->window_count = 0; /* stale toplevel pointers must never be drawn again */
 
-    /* Fully unmap the surface: detach the buffer (NULL buffer means "no
-     * content"), reset anchor/margin to the hidden defaults, and commit.
-     * Merely shrinking to 1x1 keeps the old buffer mapped, which makes some
-     * compositors (e.g. niri) keep showing stale content relocated to an
-     * arbitrary position (e.g. beside the dock icon covering other apps). */
-    wl_surface_attach(m->surface, NULL, 0, 0);
-    zwlr_layer_surface_v1_set_anchor(m->layer_surface,
-                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
-    zwlr_layer_surface_v1_set_margin(m->layer_surface, 0, 0, 0, 0);
-    zwlr_layer_surface_v1_set_size(m->layer_surface, 1, 1);
-    wl_surface_damage(m->surface, 0, 0, 1, 1);
-    wl_surface_commit(m->surface);
+    /* Destroy the entire surface + buffer. Detaching with a NULL buffer or
+     * shrinking to 1x1 left stale content mapped on niri, which then showed
+     * the popup at a wrong position (beside the dock) covering other icons.
+     * Destroying the wl_surface guarantees the compositor unmaps it fully. */
+    menu_teardown_surface(m);
 
     if (m->on_close) m->on_close(m->on_close_data);
 }
