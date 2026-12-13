@@ -39,6 +39,8 @@ static int create_shm_file(size_t size) {
 
 /* ---------------- layer surface ---------------- */
 
+static int dock_scale(const Dock *dock);
+
 static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
                             uint32_t serial, uint32_t width, uint32_t height) {
     (void)ls;
@@ -75,6 +77,148 @@ static const struct wl_surface_listener surface_listener = {
 
 /* ---------------- dock lifecycle ---------------- */
 
+static void dock_apply_size(Dock *dock);
+
+static void dock_free_item(WdDockItem *it) {
+    if (it->icon) cairo_surface_destroy(it->icon);
+    if (it->app) {
+        app_free(it->app);
+        free(it->app);
+    }
+    free(it->match_id);
+}
+
+static void dock_clear_items(Dock *dock) {
+    for (int i = 0; i < dock->item_count; i++) dock_free_item(&dock->items[i]);
+    free(dock->items);
+    dock->items = NULL;
+    dock->item_count = 0;
+}
+
+/* Return the app_id used to match a running toplevel against an app.
+ * Prefer the raw match_id (for running items), else StartupWMClass, else the
+ * desktop id. Returns NULL if nothing is available. */
+static const char *item_match_id(const WdDockItem *it) {
+    if (it->match_id) return it->match_id;
+    if (!it->app) return NULL;
+    return it->app->wm_class ? it->app->wm_class : it->app->id;
+}
+
+/* Output scale factor (HiDPI), >= 1. */
+static int dock_scale(const Dock *dock) {
+    return dock->wl->output_scale > 0 ? dock->wl->output_scale : 1;
+}
+
+/* Parse a pinned entry string into a WdApp, or NULL on failure. */
+static WdApp *dock_parse_pinned(const char *entry) {
+    char *desktop = app_resolve_desktop(entry);
+    if (!desktop) {
+        fprintf(stderr, "waydock: could not resolve app '%s'\n", entry);
+        return NULL;
+    }
+    WdApp *app = calloc(1, sizeof(*app));
+    if (!app_parse(desktop, app)) {
+        fprintf(stderr, "waydock: failed to parse '%s'\n", desktop);
+        free(app);
+        app = NULL;
+    }
+    free(desktop);
+    return app;
+}
+
+/* Load the icon for an app at the configured size. The icon is rendered at
+ * `icon_size * scale` so it stays crisp on HiDPI displays; the surface is
+ * drawn scaled down to the logical size later. */
+static cairo_surface_t *dock_load_icon(Dock *dock, const WdApp *app) {
+    int scale = dock_scale(dock);
+    return icon_load_or_fallback(&dock->theme, dock->cfg, app_icon_name(app),
+                                 dock->cfg->icon_size * scale);
+}
+
+int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
+    if (!app_id) return -1;
+    for (int i = 0; i < dock->item_count; i++) {
+        const char *id = item_match_id(&dock->items[i]);
+        if (id && !strcasecmp(id, app_id)) return i;
+    }
+    return -1;
+}
+
+/* Add a running application (from a toplevel) to the dock if not present. */
+static void dock_add_running_item(Dock *dock, const char *app_id) {
+    if (dock_find_item_by_app_id(dock, app_id) >= 0) return;
+
+    /* Try to resolve a .desktop file for this app_id to get name/icon. */
+    WdApp *app = dock_parse_pinned(app_id);
+
+    dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
+    WdDockItem *it = &dock->items[dock->item_count++];
+    memset(it, 0, sizeof(*it));
+    it->app = app;
+    it->match_id = strdup(app_id);
+    it->source = WD_ITEM_RUNNING;
+    it->icon = app ? dock_load_icon(dock, app) : NULL;
+}
+
+/* Rebuild the item list from pinned config + current running windows.
+ * The order is: pinned apps first (in config order), then running apps that
+ * are not already pinned. */
+void dock_rebuild_items(Dock *dock) {
+    WaydockConfig *cfg = dock->cfg;
+    dock_clear_items(dock);
+
+    /* 1. Pinned apps (only if show_pinned). */
+    if (cfg->show_pinned) {
+        for (int i = 0; i < cfg->pinned_count; i++) {
+            WdApp *app = dock_parse_pinned(cfg->pinned[i]);
+            if (!app) continue;
+            dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
+            WdDockItem *it = &dock->items[dock->item_count++];
+            memset(it, 0, sizeof(*it));
+            it->app = app;
+            it->match_id = strdup(item_match_id(it));
+            it->source = WD_ITEM_PINNED;
+            it->icon = dock_load_icon(dock, app);
+        }
+    }
+
+    /* 2. Running apps not already listed. */
+    if (cfg->show_running) {
+        WdToplevelState *ts = dock->toplevels;
+        for (WdToplevel *t = ts->list; t; t = t->next) {
+            if (t->closed || !t->app_id) continue;
+            if (dock_find_item_by_app_id(dock, t->app_id) < 0)
+                dock_add_running_item(dock, t->app_id);
+        }
+    }
+
+    /* 3. Refresh running flags and window counts for every item. */
+    for (int i = 0; i < dock->item_count; i++) {
+        WdDockItem *it = &dock->items[i];
+        const char *appid = item_match_id(it);
+        it->window_count = appid ? toplevel_count_matching(dock->toplevels, appid) : 0;
+        it->running = it->window_count > 0;
+    }
+
+    dock_layout(dock);
+    dock_apply_size(dock);
+}
+
+/* Apply the current dock width/height to the layer surface. */
+static void dock_apply_size(Dock *dock) {
+    if (!dock->layer_surface) return;
+    WaydockConfig *cfg = dock->cfg;
+    int len = dock->width;
+    int thick = dock->height;
+    if (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP) {
+        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)len,
+                                       (uint32_t)thick);
+    } else {
+        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)thick,
+                                       (uint32_t)len);
+    }
+}
+
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
                  WdToplevelState *toplevels) {
     memset(dock, 0, sizeof(*dock));
@@ -84,32 +228,7 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
     dock->hover_index = -1;
 
     dock->theme = icon_theme_resolve(cfg);
-
-    /* Build items from pinned apps. */
-    for (int i = 0; i < cfg->pinned_count; i++) {
-        char *desktop = app_resolve_desktop(cfg->pinned[i]);
-        if (!desktop) {
-            fprintf(stderr, "waydock: could not resolve app '%s'\n",
-                    cfg->pinned[i]);
-            continue;
-        }
-        WdApp *app = calloc(1, sizeof(*app));
-        if (!app_parse(desktop, app)) {
-            fprintf(stderr, "waydock: failed to parse '%s'\n", desktop);
-            free(desktop);
-            free(app);
-            continue;
-        }
-        free(desktop);
-
-        dock->items = realloc(dock->items,
-                              (dock->item_count + 1) * sizeof(WdDockItem));
-        WdDockItem *it = &dock->items[dock->item_count++];
-        memset(it, 0, sizeof(*it));
-        it->app = app;
-        it->icon = icon_load_or_fallback(&dock->theme, cfg,
-                                         app_icon_name(app), cfg->icon_size);
-    }
+    dock_rebuild_items(dock);
 
     /* Create the surface. */
     dock->surface = wl_compositor_create_surface(wl->compositor);
@@ -131,18 +250,7 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
     zwlr_layer_surface_v1_set_keyboard_interactivity(dock->layer_surface, 0);
 
     dock_layout(dock);
-
-    /* size along axis */
-    int len = dock->width;  /* physical: scaled later by buffer_scale */
-    int thick = dock->height;
-
-    if (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP) {
-        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)len,
-                                       (uint32_t)thick);
-    } else {
-        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)thick,
-                                       (uint32_t)len);
-    }
+    dock_apply_size(dock);
 
     wl_surface_commit(dock->surface);
     wl_display_roundtrip(wl->display);
@@ -163,12 +271,7 @@ void dock_destroy(Dock *dock) {
     if (dock->layer_surface) zwlr_layer_surface_v1_destroy(dock->layer_surface);
     if (dock->surface) wl_surface_destroy(dock->surface);
 
-    for (int i = 0; i < dock->item_count; i++) {
-        if (dock->items[i].icon) cairo_surface_destroy(dock->items[i].icon);
-        if (dock->items[i].app) app_free(dock->items[i].app);
-        free(dock->items[i].app);
-    }
-    free(dock->items);
+    dock_clear_items(dock);
     icon_theme_free(&dock->theme);
     memset(dock, 0, sizeof(*dock));
 }
@@ -270,6 +373,7 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
     }
 
     /* icons */
+    int scale = dock_scale(dock);
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
         if (!it->icon) continue;
@@ -286,37 +390,71 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
             cairo_restore(cr);
         }
 
-        cairo_set_source_surface(cr, it->icon, it->x, it->y);
+        /* The icon surface is rendered at `icon_size * scale`, so scale it
+         * down to the logical size for a crisp result. */
+        cairo_save(cr);
+        cairo_translate(cr, it->x, it->y);
+        cairo_scale(cr, 1.0 / scale, 1.0 / scale);
+        cairo_set_source_surface(cr, it->icon, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
         cairo_paint(cr);
+        cairo_restore(cr);
 
-        /* running indicator dot */
-        it->running = cfg->show_running &&
-                      (it->app && toplevel_count_matching(
-                                       dock->toplevels, it->app->wm_class ? it->app->wm_class : it->app->id) > 0);
-        if (it->running) {
+        /* Window-count badge (replaces the old single running dot). */
+        if (it->running && cfg->show_window_count) {
             cairo_save(cr);
-            cairo_set_source_rgba(cr, 0.5, 0.7, 1.0, 0.9);
-            double dot_r = 3;
-            double cx = it->x + it->w / 2.0;
-            if (cfg->position == WD_POS_BOTTOM)
-                cairo_arc(cr, cx, dock->height - dot_r - 4, dot_r, 0, 2 * M_PI);
-            else if (cfg->position == WD_POS_TOP)
-                cairo_arc(cr, cx, dot_r + 4, dot_r, 0, 2 * M_PI);
-            else if (cfg->position == WD_POS_LEFT)
-                cairo_arc(cr, dot_r + 4, cx, dot_r, 0, 2 * M_PI);
-            else
-                cairo_arc(cr, dock->width - dot_r - 4, cx, dot_r, 0, 2 * M_PI);
+            cairo_set_source_rgba(cr, 0.5, 0.7, 1.0, 0.95);
+            double badge_r = 8.0;
+            double bx, by;
+            if (cfg->position == WD_POS_BOTTOM) {
+                bx = it->x + it->w - badge_r;
+                by = it->y + it->h - badge_r;
+            } else if (cfg->position == WD_POS_TOP) {
+                bx = it->x + it->w - badge_r;
+                by = it->y + badge_r;
+            } else if (cfg->position == WD_POS_LEFT) {
+                bx = it->x + it->w - badge_r;
+                by = it->y + badge_r;
+            } else { /* RIGHT */
+                bx = it->x + badge_r;
+                by = it->y + it->h - badge_r;
+            }
+            cairo_arc(cr, bx, by, badge_r, 0, 2 * M_PI);
             cairo_fill(cr);
+
+            /* draw the count number if > 1 (cap display at 4+ for many windows) */
+            if (it->window_count > 1) {
+                char num[8];
+                if (it->window_count > 4)
+                    snprintf(num, sizeof(num), "4+");
+                else
+                    snprintf(num, sizeof(num), "%d", it->window_count);
+                cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
+                cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
+                                       CAIRO_FONT_WEIGHT_BOLD);
+                cairo_set_font_size(cr, 11.0);
+                cairo_text_extents_t te;
+                cairo_text_extents(cr, num, &te);
+                cairo_move_to(cr, bx - te.width / 2 - te.x_bearing,
+                              by - te.height / 2 - te.y_bearing);
+                cairo_show_text(cr, num);
+            }
             cairo_restore(cr);
         }
     }
 }
 
 void dock_render(Dock *dock) {
+    /* Logical size. */
     int w = dock->width > 0 ? dock->width : 1;
     int h = dock->height > 0 ? dock->height : 1;
-    int stride = w * 4;
-    size_t size = (size_t)stride * h;
+
+    /* Physical size: multiply by the output scale for HiDPI crispness. */
+    int scale = dock_scale(dock);
+    int pw = w * scale;
+    int ph = h * scale;
+    int stride = pw * 4;
+    size_t size = (size_t)stride * ph;
 
     /* (Re)create the shm buffer when its size changes. */
     if (!dock->buffer || dock->shm_size != size) {
@@ -343,7 +481,7 @@ void dock_render(Dock *dock) {
         }
         struct wl_shm_pool *pool = wl_shm_create_pool(dock->wl->shm, fd, size);
         dock->buffer = wl_shm_pool_create_buffer(
-            pool, 0, w, h, stride, WL_SHM_FORMAT_ARGB8888);
+            pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
         wl_shm_pool_destroy(pool);
         close(fd);
 
@@ -352,12 +490,15 @@ void dock_render(Dock *dock) {
     }
 
     cairo_surface_t *surf = cairo_image_surface_create_for_data(
-        dock->shm_data, CAIRO_FORMAT_ARGB32, w, h, stride);
+        dock->shm_data, CAIRO_FORMAT_ARGB32, pw, ph, stride);
     cairo_t *cr = cairo_create(surf);
+    /* Work in logical coordinates; the buffer is scale-times larger. */
+    cairo_scale(cr, scale, scale);
     dock_paint(dock, cr, w, h);
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
 
+    wl_surface_set_buffer_scale(dock->surface, scale);
     wl_surface_attach(dock->surface, dock->buffer, 0, 0);
     wl_surface_damage(dock->surface, 0, 0, w, h);
     wl_surface_commit(dock->surface);
@@ -370,12 +511,11 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
         if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
-            if (!it->app) return;
+            const char *appid = item_match_id(it);
             /* If running and click-activate, focus it; else launch. */
-            if (dock->cfg->click_activate && it->running) {
-                const char *appid = it->app->wm_class ? it->app->wm_class : it->app->id;
+            if (dock->cfg->click_activate && it->running && appid) {
                 toplevel_activate_by_app_id(dock->toplevels, appid);
-            } else {
+            } else if (it->app) {
                 app_launch(it->app);
             }
             return;

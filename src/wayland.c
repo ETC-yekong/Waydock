@@ -27,13 +27,19 @@ static void registry_global(void *data, struct wl_registry *registry,
             registry, name, &zwlr_layer_shell_v1_interface, 4);
     } else if (!strcmp(interface,
                        zwlr_foreign_toplevel_manager_v1_interface.name)) {
-        wl->toplevel_manager = wl_registry_bind(
-            registry, name, &zwlr_foreign_toplevel_manager_v1_interface, 3);
+        /* Defer binding: bind lazily after all init roundtrips, so the
+         * manager's initial toplevel list is not lost. */
+        wl->toplevel_manager_name = name;
+        wl->has_toplevel_manager_name = true;
     } else if (!strcmp(interface, wl_seat_interface.name)) {
         wl->seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
     } else if (!strcmp(interface, wl_output_interface.name)) {
-        if (!wl->output)
-            wl->output = wl_registry_bind(registry, name, &wl_output_interface, 4);
+        /* Defer binding: bind lazily after the registry roundtrip so the
+         * output's initial mode/scale events are not lost. */
+        if (!wl->has_output_name) {
+            wl->output_name = name;
+            wl->has_output_name = true;
+        }
     } else if (!strcmp(interface, zxdg_output_manager_v1_interface.name)) {
         wl->xdg_output_manager = wl_registry_bind(
             registry, name, &zxdg_output_manager_v1_interface, 3);
@@ -183,6 +189,12 @@ bool wayland_init(WaylandState *wl, const WaydockConfig *cfg) {
         wl_display_roundtrip(wl->display);
     }
 
+    /* Bind the output lazily (after the registry roundtrip) so its initial
+     * mode/scale events reach the listener. */
+    if (wl->has_output_name && !wl->output) {
+        wl->output = wl_registry_bind(wl->registry, wl->output_name,
+                                      &wl_output_interface, 4);
+    }
     if (wl->output) {
         wl_output_add_listener(wl->output, &output_listener, wl);
         wl_display_roundtrip(wl->display);
@@ -278,4 +290,15 @@ uint32_t wayland_anchor_value(WdPosition pos, WdAlignment align) {
                    ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT;
         return ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM; /* centered */
     }
+}
+
+struct zwlr_foreign_toplevel_manager_v1 *wayland_bind_toplevel_manager(
+    WaylandState *wl) {
+    if (!wl->has_toplevel_manager_name) return NULL;
+    if (wl->toplevel_manager) return wl->toplevel_manager;
+
+    wl->toplevel_manager = wl_registry_bind(
+        wl->registry, wl->toplevel_manager_name,
+        &zwlr_foreign_toplevel_manager_v1_interface, 3);
+    return wl->toplevel_manager;
 }

@@ -22,9 +22,9 @@ void config_set_defaults(WaydockConfig *cfg) {
     cfg->border_color = 0x89b4faFF;
     cfg->border_width = 0;
 
-    cfg->show_pinned = true;
+    cfg->show_pinned = false;   /* default: only running apps */
     cfg->show_running = true;
-    cfg->only_running = false;
+    cfg->show_window_count = true;
     cfg->click_activate = true;
 
     cfg->icon_theme = NULL;
@@ -165,7 +165,7 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
     if (!strcmp(section, "behavior")) {
         if (!strcmp(key, "show-pinned")) return parse_bool(value, &cfg->show_pinned);
         else if (!strcmp(key, "show-running")) return parse_bool(value, &cfg->show_running);
-        else if (!strcmp(key, "only-running")) return parse_bool(value, &cfg->only_running);
+        else if (!strcmp(key, "show-window-count")) return parse_bool(value, &cfg->show_window_count);
         else if (!strcmp(key, "click-activate")) return parse_bool(value, &cfg->click_activate);
         else return -1;
         return 0;

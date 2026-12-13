@@ -119,9 +119,10 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_relative_direction = pointer_axis_relative_direction,
 };
 
-/* Called when a toplevel changes; mark the dock dirty for redraw. */
+/* Called when a toplevel changes; rebuild the item list and redraw. */
 static void on_toplevel_change(void *data) {
     Dock *dock = data;
+    dock_rebuild_items(dock);
     dock->dirty = true;
 }
 
@@ -164,8 +165,13 @@ int main(int argc, char **argv) {
     }
 
     WdToplevelState toplevels;
-    if (wl.toplevel_manager) {
-        toplevel_init(&toplevels, wl.toplevel_manager, wl.seat);
+    struct zwlr_foreign_toplevel_manager_v1 *tl_mgr =
+        wayland_bind_toplevel_manager(&wl);
+    if (tl_mgr) {
+        toplevel_init(&toplevels, tl_mgr, wl.seat);
+        /* Roundtrip so the compositor delivers the initial list of running
+         * windows before we build the dock items. */
+        wl_display_roundtrip(wl.display);
     } else {
         memset(&toplevels, 0, sizeof(toplevels));
         fprintf(stderr, "waydock: compositor lacks foreign-toplevel; "

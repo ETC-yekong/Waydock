@@ -11,11 +11,20 @@
 #include "toplevel.h"
 #include "wayland.h"
 
+/* How a dock item came to be shown. */
+typedef enum {
+    WD_ITEM_PINNED = 0,  /* a pinned launcher (may or may not be running) */
+    WD_ITEM_RUNNING,     /* a running application (not necessarily pinned) */
+} WdItemSource;
+
 /* A single entry shown on the dock (pinned app or running window). */
 typedef struct {
-    WdApp *app;            /* non-NULL if this is a pinned app */
+    WdApp *app;            /* parsed .desktop entry (may be NULL if unresolvable) */
+    char *match_id;        /* app_id used to match toplevels (independent of app) */
     cairo_surface_t *icon; /* rendered icon surface */
+    WdItemSource source;
     bool running;          /* has at least one matching toplevel */
+    int window_count;      /* number of open windows (0 if not running) */
     int x, y, w, h;        /* on-screen hitbox in surface coords */
 } WdDockItem;
 
@@ -45,6 +54,13 @@ typedef struct {
 
     bool dirty;             /* needs redraw */
 } Dock;
+
+/* Rebuild the item list from pinned config + current running windows. */
+void dock_rebuild_items(Dock *dock);
+
+/* Find the dock item matching a running app_id (by wm_class or desktop id).
+ * Returns the item index, or -1 if not present. */
+int dock_find_item_by_app_id(Dock *dock, const char *app_id);
 
 /* Create the dock: build layer surface, load pinned apps and icons. */
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,

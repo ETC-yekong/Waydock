@@ -51,9 +51,9 @@ typedef struct {
     int border_width;
 
     /* behavior */
-    bool show_pinned;
-    bool show_running;
-    bool only_running;      /* hide pinned apps that are not running */
+    bool show_pinned;       /* show pinned launchers even when not running */
+    bool show_running;      /* show running applications */
+    bool show_window_count; /* badge with the number of open windows */
     bool click_activate;    /* activate window on click when possible */
 
     /* icon theme */

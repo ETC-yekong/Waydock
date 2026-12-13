@@ -31,6 +31,15 @@ typedef struct {
 
     struct wl_pointer *pointer;
 
+    /* foreign-toplevel manager global name (bound lazily to avoid losing
+     * initial events during init roundtrips). */
+    uint32_t toplevel_manager_name;
+    bool has_toplevel_manager_name;
+
+    /* wl_output global name (also bound lazily for the same reason). */
+    uint32_t output_name;
+    bool has_output_name;
+
     /* Last pointer button press position & serial (for activation). */
     uint32_t last_serial;
     uint32_t last_button;
@@ -63,5 +72,17 @@ uint32_t wayland_layer_value(WdLayer layer);
 
 /* Return the anchor bitmask for a config position + alignment. */
 uint32_t wayland_anchor_value(WdPosition pos, WdAlignment align);
+
+/* Bind the foreign-toplevel manager (which was deferred during init) and
+ * return it. The caller must add its listener and roundtrip immediately.
+ * Returns NULL if unavailable. */
+struct zwlr_foreign_toplevel_manager_v1 *wayland_bind_toplevel_manager(
+    WaylandState *wl);
+
+/* Rebind the foreign-toplevel manager so its initial window list can be
+ * received by a freshly-registered listener. Returns the new manager object
+ * (owned by WaylandState), or NULL if unavailable. */
+struct zwlr_foreign_toplevel_manager_v1 *wayland_rebind_toplevel_manager(
+    WaylandState *wl);
 
 #endif
