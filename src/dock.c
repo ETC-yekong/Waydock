@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <glib.h>
 
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -113,10 +114,8 @@ static int dock_scale(const Dock *dock) {
 /* Parse a pinned entry string into a WdApp, or NULL on failure. */
 static WdApp *dock_parse_pinned(const char *entry) {
     char *desktop = app_resolve_desktop(entry);
-    if (!desktop) {
-        fprintf(stderr, "waydock: could not resolve app '%s'\n", entry);
+    if (!desktop)
         return NULL;
-    }
     WdApp *app = calloc(1, sizeof(*app));
     if (!app_parse(desktop, app)) {
         fprintf(stderr, "waydock: failed to parse '%s'\n", desktop);
@@ -136,6 +135,16 @@ static cairo_surface_t *dock_load_icon(Dock *dock, const WdApp *app) {
                                  dock->cfg->icon_size * scale);
 }
 
+/* Load an icon for an app_id that has no resolvable .desktop entry. Many
+ * apps (Electron, some GTK apps) report a window class that matches the icon
+ * theme name even when the .desktop file is missing or differently named, so
+ * try the app_id itself as an icon name before giving up. */
+static cairo_surface_t *dock_load_icon_by_app_id(Dock *dock, const char *app_id) {
+    int scale = dock_scale(dock);
+    return icon_load_or_fallback(&dock->theme, dock->cfg, app_id,
+                                 dock->cfg->icon_size * scale);
+}
+
 int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
     if (!app_id) return -1;
     for (int i = 0; i < dock->item_count; i++) {
@@ -149,7 +158,10 @@ int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
 static void dock_add_running_item(Dock *dock, const char *app_id) {
     if (dock_find_item_by_app_id(dock, app_id) >= 0) return;
 
-    /* Try to resolve a .desktop file for this app_id to get name/icon. */
+    /* Try to resolve a .desktop file for this app_id to get name/icon. If the
+     * app_id does not map to a desktop file (very common: app_id is the
+     * StartupWMClass or a vendor-specific id), we still show the item with an
+     * icon looked up from the app_id itself. */
     WdApp *app = dock_parse_pinned(app_id);
 
     dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
@@ -158,7 +170,11 @@ static void dock_add_running_item(Dock *dock, const char *app_id) {
     it->app = app;
     it->match_id = strdup(app_id);
     it->source = WD_ITEM_RUNNING;
-    it->icon = app ? dock_load_icon(dock, app) : NULL;
+    if (app) {
+        it->icon = dock_load_icon(dock, app);
+    } else if (app_id) {
+        it->icon = dock_load_icon_by_app_id(dock, app_id);
+    }
 }
 
 /* Rebuild the item list from pinned config + current running windows.
@@ -377,7 +393,6 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
     int scale = dock_scale(dock);
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
-        if (!it->icon) continue;
 
         /* hover highlight */
         bool hovered = (i == dock->hover_index) && dock->has_pointer;
@@ -391,15 +406,41 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
             cairo_restore(cr);
         }
 
-        /* The icon surface is rendered at `icon_size * scale`, so scale it
-         * down to the logical size for a crisp result. */
-        cairo_save(cr);
-        cairo_translate(cr, it->x, it->y);
-        cairo_scale(cr, 1.0 / scale, 1.0 / scale);
-        cairo_set_source_surface(cr, it->icon, 0, 0);
-        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-        cairo_paint(cr);
-        cairo_restore(cr);
+        if (it->icon) {
+            /* The icon surface is rendered at `icon_size * scale`, so scale it
+             * down to the logical size for a crisp result. */
+            cairo_save(cr);
+            cairo_translate(cr, it->x, it->y);
+            cairo_scale(cr, 1.0 / scale, 1.0 / scale);
+            cairo_set_source_surface(cr, it->icon, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+            cairo_paint(cr);
+            cairo_restore(cr);
+        } else {
+            /* No icon available: draw a neutral placeholder with the first
+             * letter of the app id, so the running app is still visible and
+             * the layout stays stable. */
+            cairo_save(cr);
+            cairo_set_source_rgba(cr, 0.45, 0.5, 0.6, 0.9);
+            cairo_arc(cr, it->x + it->w / 2.0, it->y + it->h / 2.0,
+                      it->w / 2.0 - 4, 0, 2 * M_PI);
+            cairo_fill(cr);
+
+            const char *label = item_match_id(it);
+            char ch[2] = {0, 0};
+            if (label && *label) ch[0] = (char)g_ascii_toupper(label[0]);
+            if (!ch[0]) ch[0] = '?';
+            cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
+            cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
+                                   CAIRO_FONT_WEIGHT_BOLD);
+            cairo_set_font_size(cr, it->w * 0.55);
+            cairo_text_extents_t te;
+            cairo_text_extents(cr, ch, &te);
+            cairo_move_to(cr, it->x + it->w / 2 - te.width / 2 - te.x_bearing,
+                          it->y + it->h / 2 - te.height / 2 - te.y_bearing);
+            cairo_show_text(cr, ch);
+            cairo_restore(cr);
+        }
 
         /* Window-count badge (replaces the old single running dot). */
         if (it->running && cfg->show_window_count) {

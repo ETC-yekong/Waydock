@@ -12,8 +12,9 @@ static const char *const data_dirs_hint[] = {
     "applications",
 };
 
-static char *find_in_data_dirs(const char *rel) {
-    /* Build a search list: $XDG_DATA_HOME, then $XDG_DATA_DIRS. */
+/* Build the XDG data search list: $XDG_DATA_HOME, then $XDG_DATA_DIRS.
+ * Returns a ':'-separated string in a malloc'd buffer (caller frees). */
+static char *build_data_dir_list(void) {
     const char *xdg_home = getenv("XDG_DATA_HOME");
     const char *xdg_dirs = getenv("XDG_DATA_DIRS");
     char *dirs = NULL;
@@ -34,6 +35,12 @@ static char *find_in_data_dirs(const char *rel) {
         g_free(dirs);
         dirs = joined;
     }
+    return dirs;
+}
+
+static char *find_in_data_dirs(const char *rel) {
+    char *dirs = build_data_dir_list();
+    if (!dirs) return NULL;
 
     char *found = NULL;
     char **parts = g_strsplit(dirs, ":", -1);
@@ -54,6 +61,87 @@ out:
     return found;
 }
 
+/* Case-insensitive .desktop search across all XDG data dirs. Many apps report
+ * an app_id whose case differs from the desktop file name (e.g. app_id "Code"
+ * vs "code.desktop"). Returns a malloc'd path or NULL. */
+static char *find_in_data_dirs_ci(const char *rel) {
+    char *dirs = build_data_dir_list();
+    if (!dirs) return NULL;
+
+    char *found = NULL;
+    char **parts = g_strsplit(dirs, ":", -1);
+    for (int i = 0; parts[i] && !found; i++) {
+        if (*parts[i] == '\0') continue;
+        for (size_t d = 0; d < G_N_ELEMENTS(data_dirs_hint) && !found; d++) {
+            char *dirpath = g_build_filename(parts[i], data_dirs_hint[d], NULL);
+            GDir *gd = g_dir_open(dirpath, 0, NULL);
+            if (gd) {
+                const char *name;
+                while ((name = g_dir_read_name(gd)) != NULL) {
+                    if (!g_str_has_suffix(name, ".desktop")) continue;
+                    if (g_ascii_strcasecmp(name, rel) == 0) {
+                        found = g_build_filename(dirpath, name, NULL);
+                        break;
+                    }
+                }
+                g_dir_close(gd);
+            }
+            g_free(dirpath);
+        }
+    }
+    g_strfreev(parts);
+    g_free(dirs);
+    return found;
+}
+
+/* Try to match `entry` against a desktop file by the StartupWMClass key.
+ * Some apps (notably Electron/Chromium and others) report a window class
+ * different from their .desktop id; the startup WM class is the authoritative
+ * alias. Returns a malloc'd path or NULL. */
+static char *find_desktop_by_wm_class(const char *wm_class) {
+    char *dirs = build_data_dir_list();
+    if (!dirs) return NULL;
+
+    char *found = NULL;
+    char **parts = g_strsplit(dirs, ":", -1);
+    for (int i = 0; parts[i] && !found; i++) {
+        if (*parts[i] == '\0') continue;
+        for (size_t d = 0; d < G_N_ELEMENTS(data_dirs_hint) && !found; d++) {
+            char *dirpath = g_build_filename(parts[i], data_dirs_hint[d], NULL);
+            GDir *gd = g_dir_open(dirpath, 0, NULL);
+            if (gd) {
+                const char *name;
+                while ((name = g_dir_read_name(gd)) != NULL) {
+                    if (!g_str_has_suffix(name, ".desktop")) continue;
+                    char *path = g_build_filename(dirpath, name, NULL);
+                    GKeyFile *kf = g_key_file_new();
+                    if (g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
+                        char *swc = g_key_file_get_string(kf, "Desktop Entry",
+                                                          "StartupWMClass", NULL);
+                        if (swc) {
+                            if (g_ascii_strcasecmp(swc, wm_class) == 0) {
+                                found = path;
+                                g_free(swc);
+                                g_key_file_free(kf);
+                                goto next_dir;
+                            }
+                            g_free(swc);
+                        }
+                    }
+                    g_key_file_free(kf);
+                    g_free(path);
+                }
+            next_dir:
+                g_dir_close(gd);
+            }
+            g_free(dirpath);
+        }
+    }
+    g_strfreev(parts);
+    g_free(dirs);
+    return found;
+}
+
 char *app_resolve_desktop(const char *entry) {
     if (!entry || !*entry) return NULL;
 
@@ -62,16 +150,27 @@ char *app_resolve_desktop(const char *entry) {
         return g_file_test(entry, G_FILE_TEST_IS_REGULAR) ? g_strdup(entry) : NULL;
     }
 
-    /* Already ends in .desktop. */
+    /* Already ends in .desktop: exact and case-insensitive search. */
     if (g_str_has_suffix(entry, ".desktop")) {
-        return find_in_data_dirs(entry);
+        char *found = find_in_data_dirs(entry);
+        if (found) return found;
+        return find_in_data_dirs_ci(entry);
     }
 
-    /* Bare id: append .desktop. */
+    /* Bare id: exact, then case-insensitive, then StartupWMClass match. */
     char *rel = g_strdup_printf("%s.desktop", entry);
     char *found = find_in_data_dirs(rel);
+    if (found) {
+        g_free(rel);
+        return found;
+    }
+    found = find_in_data_dirs_ci(rel);
     g_free(rel);
-    return found;
+    if (found) return found;
+
+    /* Falling back to StartupWMClass also lets us resolve common app_ids
+     * like "Code" (Visual Studio Code) to code.desktop. */
+    return find_desktop_by_wm_class(entry);
 }
 
 /* Strip quoting and unescape a .desktop Exec-style value into `out`.
