@@ -64,6 +64,14 @@ static bool dir_exists(const char *p) {
     return g_file_test(p, G_FILE_TEST_IS_DIR);
 }
 
+/* Check whether `<dir>/<theme>/index.theme` exists, freeing the built path. */
+static bool theme_dir_exists(const char *dir, const char *name) {
+    char *p = theme_index_path(dir, name);
+    bool ok = g_file_test(p, G_FILE_TEST_IS_REGULAR);
+    g_free(p);
+    return ok;
+}
+
 WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
     WdIconTheme t = {0};
 
@@ -98,7 +106,7 @@ WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
 
     /* Choose the first base dir that contains the theme. */
     for (int i = 0; i < ndirs; i++) {
-        if (dir_exists(theme_index_path(icon_dirs[i], name))) {
+        if (theme_dir_exists(icon_dirs[i], name)) {
             t.base_dir = g_strdup(icon_dirs[i]);
             t.theme = g_strdup(name);
             break;
@@ -108,7 +116,7 @@ WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
     /* Fallback: hicolor in any dir. */
     if (!t.base_dir) {
         for (int i = 0; i < ndirs; i++) {
-            if (dir_exists(theme_index_path(icon_dirs[i], "hicolor"))) {
+            if (theme_dir_exists(icon_dirs[i], "hicolor")) {
                 t.base_dir = g_strdup(icon_dirs[i]);
                 t.theme = g_strdup("hicolor");
                 break;
