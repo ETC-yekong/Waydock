@@ -183,8 +183,20 @@ void menu_hide(WdMenu *m) {
     m->visible = false;
     m->has_pointer = false;
     m->hover_index = -1;
+
+    /* Fully unmap the surface: detach the buffer (NULL buffer means "no
+     * content"), reset anchor/margin to the hidden defaults, and commit.
+     * Merely shrinking to 1x1 keeps the old buffer mapped, which makes some
+     * compositors (e.g. niri) keep showing stale content relocated to an
+     * arbitrary position (e.g. beside the dock icon covering other apps). */
+    wl_surface_attach(m->surface, NULL, 0, 0);
+    zwlr_layer_surface_v1_set_anchor(m->layer_surface,
+                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    zwlr_layer_surface_v1_set_margin(m->layer_surface, 0, 0, 0, 0);
     zwlr_layer_surface_v1_set_size(m->layer_surface, 1, 1);
+    wl_surface_damage(m->surface, 0, 0, 1, 1);
     wl_surface_commit(m->surface);
+
     if (m->on_close) m->on_close(m->on_close_data);
 }
 
