@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "menu.h"
 
 /* ---------------- shm buffer helpers ---------------- */
 
@@ -512,9 +513,44 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
         WdDockItem *it = &dock->items[i];
         if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
             const char *appid = item_match_id(it);
-            /* If running and click-activate, focus it; else launch. */
             if (dock->cfg->click_activate && it->running && appid) {
-                toplevel_activate_by_app_id(dock->toplevels, appid);
+                /* Multiple windows -> let the user pick via a popup menu. */
+                if (it->window_count > 1 && dock->menu) {
+                    /* Icon center in output coordinates. The dock is placed
+                     * by layer-shell; compute the absolute anchor from the
+                     * logical output size and alignment. */
+                    int ow = dock->wl->output_width_logical;
+                    int oh = dock->wl->output_height_logical;
+                    if (ow <= 0) ow = 1700;
+                    if (oh <= 0) oh = 1000;
+                    bool horiz = (dock->cfg->position == WD_POS_BOTTOM ||
+                                  dock->cfg->position == WD_POS_TOP);
+                    int center = it->x + it->w / 2;
+                    int anchor;
+                    if (horiz) {
+                        /* dock's left edge on the output */
+                        int dock_left;
+                        if (dock->cfg->alignment == WD_ALIGN_START)
+                            dock_left = dock->cfg->margin;
+                        else if (dock->cfg->alignment == WD_ALIGN_END)
+                            dock_left = ow - dock->width - dock->cfg->margin;
+                        else
+                            dock_left = (ow - dock->width) / 2;
+                        anchor = dock_left + center;
+                    } else {
+                        int dock_top;
+                        if (dock->cfg->alignment == WD_ALIGN_START)
+                            dock_top = dock->cfg->margin;
+                        else if (dock->cfg->alignment == WD_ALIGN_END)
+                            dock_top = oh - dock->height - dock->cfg->margin;
+                        else
+                            dock_top = (oh - dock->height) / 2;
+                        anchor = dock_top + (it->y + it->h / 2);
+                    }
+                    menu_show(dock->menu, appid, anchor, 0);
+                } else {
+                    toplevel_activate_by_app_id(dock->toplevels, appid);
+                }
             } else if (it->app) {
                 app_launch(it->app);
             }

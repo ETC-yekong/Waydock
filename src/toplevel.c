@@ -184,10 +184,21 @@ int toplevel_count_matching(WdToplevelState *st, const char *app_id) {
 }
 
 void toplevel_activate(WdToplevel *t) {
-    if (t && t->handle && !t->closed) {
-        /* Activate requires a wl_seat; the caller's seat is threaded through
-         * the state in toplevel_activate_by_app_id. */
+    if (!t || !t->handle || t->closed || !t->owner) return;
+    WdToplevelState *st = t->owner;
+    if (st->seat)
+        zwlr_foreign_toplevel_handle_v1_activate(t->handle, st->seat);
+}
+
+int toplevel_collect_matching(WdToplevelState *st, const char *app_id,
+                              WdToplevel **out, int max_count) {
+    toplevel_prune_closed(st);
+    int n = 0;
+    if (!app_id || !out || max_count <= 0) return 0;
+    for (WdToplevel *t = st->list; t && n < max_count; t = t->next) {
+        if (t->app_id && !strcasecmp(t->app_id, app_id)) out[n++] = t;
     }
+    return n;
 }
 
 bool toplevel_activate_by_app_id(WdToplevelState *st, const char *app_id) {

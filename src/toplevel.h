@@ -50,6 +50,13 @@ WdToplevel *toplevel_find_by_app_id(WdToplevelState *st, const char *app_id);
 /* Count active (non-closed) toplevels matching app_id. */
 int toplevel_count_matching(WdToplevelState *st, const char *app_id);
 
+/* Collect all non-closed toplevels matching app_id into `out` (up to
+ * max_count). Returns the number collected. Titles are owned by the
+ * toplevels (do not free); the returned pointers are valid until the next
+ * toplevel change. */
+int toplevel_collect_matching(WdToplevelState *st, const char *app_id,
+                              WdToplevel **out, int max_count);
+
 /* Activate the given toplevel. */
 void toplevel_activate(WdToplevel *t);
 

@@ -11,6 +11,8 @@
 #include "toplevel.h"
 #include "wayland.h"
 
+struct WdMenu;
+
 /* How a dock item came to be shown. */
 typedef enum {
     WD_ITEM_PINNED = 0,  /* a pinned launcher (may or may not be running) */
@@ -33,6 +35,7 @@ typedef struct {
     WaydockConfig *cfg;
     WdIconTheme theme;
     WdToplevelState *toplevels;
+    struct WdMenu *menu;    /* window selector popup (owned by main) */
 
     struct wl_surface *surface;
     struct zwlr_layer_surface_v1 *layer_surface;
