@@ -63,4 +63,11 @@ void toplevel_activate(WdToplevel *t);
 /* Convenience: activate the first toplevel matching app_id. */
 bool toplevel_activate_by_app_id(WdToplevelState *st, const char *app_id);
 
+/* Request the compositor to close the given toplevel. */
+void toplevel_close(WdToplevel *t);
+
+/* Request to close every non-closed toplevel matching app_id.
+ * Returns the number of close requests sent. */
+int toplevel_close_by_app_id(WdToplevelState *st, const char *app_id);
+
 #endif

@@ -10,12 +10,23 @@
 
 /* ---------------- globals ---------------- */
 
+/* Track wl_output global names (bound lazily after the registry roundtrip so
+ * their initial mode/scale events are not lost). The manager advertises the
+ * wl_output global before the compositor sends its properties, so we must
+ * bind after roundtrip and then add listeners before any further roundtrip. */
+typedef struct {
+    uint32_t name;
+    bool used;
+} WdOutputName;
+
+static WdOutputName output_names[32];
+static int output_name_count = 0;
+
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
                             uint32_t version) {
     WaylandState *wl = data;
     (void)registry;
-    (void)version;
 
     if (!strcmp(interface, wl_compositor_interface.name)) {
         wl->compositor =
@@ -34,11 +45,10 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (!strcmp(interface, wl_seat_interface.name)) {
         wl->seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
     } else if (!strcmp(interface, wl_output_interface.name)) {
-        /* Defer binding: bind lazily after the registry roundtrip so the
-         * output's initial mode/scale events are not lost. */
-        if (!wl->has_output_name) {
-            wl->output_name = name;
-            wl->has_output_name = true;
+        if (output_name_count < 32) {
+            output_names[output_name_count].name = name;
+            output_names[output_name_count].used = false;
+            output_name_count++;
         }
     } else if (!strcmp(interface, zxdg_output_manager_v1_interface.name)) {
         wl->xdg_output_manager = wl_registry_bind(
@@ -76,6 +86,64 @@ static const struct wl_seat_listener seat_listener = {
     .name = seat_name,
 };
 
+/* ---------------- output ---------------- */
+
+static void output_geometry(void *data, struct wl_output *output, int32_t x,
+                            int32_t y, int32_t phys_w, int32_t phys_h,
+                            int32_t subpixel, const char *make,
+                            const char *model, int32_t transform) {
+    (void)output; (void)x; (void)y; (void)phys_w; (void)phys_h;
+    (void)subpixel; (void)make; (void)model; (void)transform;
+    /* (void)data; */
+    WdOutput *o = data;
+    (void)o;
+}
+
+static void output_mode(void *data, struct wl_output *output, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh) {
+    (void)output; (void)refresh;
+    WdOutput *o = data;
+    if (flags & WL_OUTPUT_MODE_CURRENT) {
+        o->width = width;
+        o->height = height;
+        o->geometry_ready = true;
+    }
+}
+
+static void output_done(void *data, struct wl_output *output) {
+    (void)data; (void)output;
+}
+
+static void output_scale(void *data, struct wl_output *output, int32_t factor) {
+    (void)output;
+    WdOutput *o = data;
+    o->scale = factor > 0 ? factor : 1;
+}
+
+static void output_name(void *data, struct wl_output *output, const char *name) {
+    (void)output;
+    WdOutput *o = data;
+    free(o->name);
+    o->name = name ? strdup(name) : NULL;
+}
+
+static void output_description(void *data, struct wl_output *output,
+                               const char *description) {
+    (void)output;
+    WdOutput *o = data;
+    free(o->description);
+    o->description = description ? strdup(description) : NULL;
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry,
+    .mode = output_mode,
+    .done = output_done,
+    .scale = output_scale,
+    .name = output_name,
+    .description = output_description,
+};
+
 /* ---------------- xdg-output ---------------- */
 
 static void xdg_output_logical_position(void *data,
@@ -87,9 +155,10 @@ static void xdg_output_logical_position(void *data,
 static void xdg_output_logical_size(void *data, struct zxdg_output_v1 *o,
                                     int32_t w, int32_t h) {
     (void)o;
-    WaylandState *wl = data;
-    wl->output_width_logical = w;
-    wl->output_height_logical = h;
+    WdOutput *out = data;
+    out->logical_width = w;
+    out->logical_height = h;
+    out->geometry_ready = true;
 }
 
 static void xdg_output_done(void *data, struct zxdg_output_v1 *o) {
@@ -114,59 +183,11 @@ static const struct zxdg_output_v1_listener xdg_output_listener = {
     .description = xdg_output_description,
 };
 
-/* ---------------- output ---------------- */
-
-static void output_geometry(void *data, struct wl_output *output, int32_t x,
-                            int32_t y, int32_t phys_w, int32_t phys_h,
-                            int32_t subpixel, const char *make,
-                            const char *model, int32_t transform) {
-    (void)data; (void)output; (void)x; (void)y; (void)phys_w; (void)phys_h;
-    (void)subpixel; (void)make; (void)model; (void)transform;
-}
-
-static void output_mode(void *data, struct wl_output *output, uint32_t flags,
-                        int32_t width, int32_t height, int32_t refresh) {
-    (void)output; (void)refresh;
-    WaylandState *wl = data;
-    if (flags & WL_OUTPUT_MODE_CURRENT) {
-        wl->output_width = width;
-        wl->output_height = height;
-    }
-}
-
-static void output_done(void *data, struct wl_output *output) {
-    (void)data; (void)output;
-}
-
-static void output_scale(void *data, struct wl_output *output, int32_t factor) {
-    (void)output;
-    WaylandState *wl = data;
-    wl->output_scale = factor;
-}
-
-static void output_name(void *data, struct wl_output *output, const char *name) {
-    (void)data; (void)output; (void)name;
-}
-
-static void output_description(void *data, struct wl_output *output,
-                               const char *description) {
-    (void)data; (void)output; (void)description;
-}
-
-static const struct wl_output_listener output_listener = {
-    .geometry = output_geometry,
-    .mode = output_mode,
-    .done = output_done,
-    .scale = output_scale,
-    .name = output_name,
-    .description = output_description,
-};
-
 /* ---------------- init/teardown ---------------- */
 
 bool wayland_init(WaylandState *wl, const WaydockConfig *cfg) {
     memset(wl, 0, sizeof(*wl));
-    wl->output_scale = 1;
+    wl->output_scale = 1;   /* back-compat default */
 
     wl->display = wl_display_connect(NULL);
     if (!wl->display) {
@@ -189,40 +210,80 @@ bool wayland_init(WaylandState *wl, const WaydockConfig *cfg) {
         wl_display_roundtrip(wl->display);
     }
 
-    /* Bind the output lazily (after the registry roundtrip) so its initial
-     * mode/scale events reach the listener. */
-    if (wl->has_output_name && !wl->output) {
-        wl->output = wl_registry_bind(wl->registry, wl->output_name,
-                                      &wl_output_interface, 4);
+    /* Bind every wl_output lazily (after the registry roundtrip) so each
+     * output's initial mode/scale events reach its listener. The listener
+     * userdata must point at a stable array element (no realloc after
+     * binding), since events are delivered after all binds complete. */
+    wl->outputs = calloc((size_t)output_name_count, sizeof(*wl->outputs));
+    wl->output_count = output_name_count;
+    for (int i = 0; i < output_name_count; i++) {
+        WdOutput *o = &wl->outputs[i];
+        o->output = wl_registry_bind(wl->registry, output_names[i].name,
+                                     &wl_output_interface, 4);
+        o->scale = 1;
+        wl_output_add_listener(o->output, &output_listener, o);
+        output_names[i].used = true;
     }
-    if (wl->output) {
-        wl_output_add_listener(wl->output, &output_listener, wl);
+    if (wl->output_count > 0) {
         wl_display_roundtrip(wl->display);
     }
 
-    if (wl->xdg_output_manager && wl->output) {
-        wl->xdg_output = zxdg_output_manager_v1_get_xdg_output(
-            wl->xdg_output_manager, wl->output);
-        zxdg_output_v1_add_listener(wl->xdg_output, &xdg_output_listener, wl);
+    /* xdg-output for logical geometry, per output. */
+    for (int i = 0; i < wl->output_count; i++) {
+        WdOutput *out = &wl->outputs[i];
+        if (wl->xdg_output_manager) {
+            out->xdg_output = zxdg_output_manager_v1_get_xdg_output(
+                wl->xdg_output_manager, out->output);
+            zxdg_output_v1_add_listener(out->xdg_output, &xdg_output_listener, out);
+        }
+    }
+    if (wl->output_count > 0 && wl->xdg_output_manager) {
         wl_display_roundtrip(wl->display);
     }
 
-    /* pick output by name if requested */
-    if (cfg->output && *cfg->output) {
-        /* Note: output-by-name selection needs a registry scan of all
-         * wl_outputs; for now we use the first output. A full implementation
-         * would track all outputs. */
-        (void)0;
+    /* Choose the focused/default output: the one named in config, else the
+     * first output. */
+    WdOutput *primary = wl->output_count > 0 ? &wl->outputs[0] : NULL;
+    if (cfg->output && *cfg->output && wl->output_count > 0) {
+        for (int i = 0; i < wl->output_count; i++) {
+            WdOutput *o = &wl->outputs[i];
+            const char *nm = o->name ? o->name : (o->description ? o->description : NULL);
+            if (nm && !strcmp(nm, cfg->output)) {
+                primary = o;
+                break;
+            }
+        }
+    }
+    wl->focused = primary;
+
+    /* Back-compat single-output fields. */
+    if (wl->output_count > 0) {
+        WdOutput *o = primary ? primary : &wl->outputs[0];
+        wl->output_scale = o->scale;
+        wl->output_width = o->width;
+        wl->output_height = o->height;
+        wl->output_width_logical = o->logical_width;
+        wl->output_height_logical = o->logical_height;
     }
 
     return true;
 }
 
 void wayland_destroy(WaylandState *wl) {
-    if (wl->xdg_output) zxdg_output_v1_destroy(wl->xdg_output);
+    for (int i = 0; i < wl->output_count; i++) {
+        WdOutput *o = &wl->outputs[i];
+        if (o->xdg_output) zxdg_output_v1_destroy(o->xdg_output);
+        if (o->output) wl_output_destroy(o->output);
+        free(o->name);
+        free(o->description);
+    }
+    free(wl->outputs);
+    wl->outputs = NULL;
+    wl->output_count = 0;
+    wl->focused = NULL;
+
     if (wl->xdg_output_manager) zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
-    if (wl->output) wl_output_destroy(wl->output);
     if (wl->seat) wl_seat_destroy(wl->seat);
     if (wl->toplevel_manager)
         zwlr_foreign_toplevel_manager_v1_destroy(wl->toplevel_manager);
@@ -240,8 +301,10 @@ void wayland_roundtrip(WaylandState *wl) {
 
 struct zwlr_layer_surface_v1 *wayland_create_layer_surface(
     WaylandState *wl, struct wl_surface *surface) {
+    struct wl_output *out = wl->focused ? wl->focused->output : NULL;
+    if (!out && wl->output_count > 0) out = wl->outputs[0].output;
     return zwlr_layer_shell_v1_get_layer_surface(
-        wl->layer_shell, surface, wl->output, wayland_layer_value(WD_LAYER_TOP),
+        wl->layer_shell, surface, out, wayland_layer_value(WD_LAYER_TOP),
         "waydock");
 }
 

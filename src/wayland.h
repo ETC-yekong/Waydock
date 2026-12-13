@@ -14,6 +14,19 @@ struct wl_seat;
 struct wl_pointer;
 struct wl_output;
 struct zxdg_output_manager_v1;
+struct zxdg_output_v1;
+
+/* A single output (monitor) and its geometry. */
+typedef struct {
+    struct wl_output *output;
+    struct zxdg_output_v1 *xdg_output;
+    char *name;               /* wl_output.name (may be NULL) */
+    char *description;        /* wl_output.description (may be NULL) */
+    int scale;                /* wl_output integer scale, >= 1 */
+    int width, height;        /* physical px (from mode) */
+    int logical_width, logical_height; /* logical px (from xdg-output) */
+    bool geometry_ready;      /* mode + scale + xdg size all received */
+} WdOutput;
 
 /* Global Wayland state and relevant globals. */
 typedef struct {
@@ -25,9 +38,13 @@ typedef struct {
     struct zwlr_layer_shell_v1 *layer_shell;
     struct zwlr_foreign_toplevel_manager_v1 *toplevel_manager;
     struct wl_seat *seat;
-    struct wl_output *output;
     struct zxdg_output_manager_v1 *xdg_output_manager;
-    struct zxdg_output_v1 *xdg_output;
+
+    /* All outputs. Each is created with its own wl_output and (when the
+     * compositor provides xdg-output) its logical geometry. */
+    WdOutput *outputs;
+    int output_count;
+    WdOutput *focused;        /* output under the pointer, else outputs[0] */
 
     struct wl_pointer *pointer;
 
@@ -36,17 +53,14 @@ typedef struct {
     uint32_t toplevel_manager_name;
     bool has_toplevel_manager_name;
 
-    /* wl_output global name (also bound lazily for the same reason). */
-    uint32_t output_name;
-    bool has_output_name;
-
     /* Last pointer button press position & serial (for activation). */
     uint32_t last_serial;
     uint32_t last_button;
     int pointer_x, pointer_y;
     bool pointer_inside_dock;
 
-    /* Output info. */
+    /* Deprecated single-output info, kept for back-compat while callers
+     * migrate to looking up outputs dynamically. */
     int output_scale;
     int output_width;   /* physical pixels */
     int output_height;

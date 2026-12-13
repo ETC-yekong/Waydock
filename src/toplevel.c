@@ -209,3 +209,22 @@ bool toplevel_activate_by_app_id(WdToplevelState *st, const char *app_id) {
     }
     return false;
 }
+
+void toplevel_close(WdToplevel *t) {
+    if (!t || !t->handle || t->closed) return;
+    zwlr_foreign_toplevel_handle_v1_close(t->handle);
+}
+
+int toplevel_close_by_app_id(WdToplevelState *st, const char *app_id) {
+    toplevel_prune_closed(st);
+    int n = 0;
+    if (!app_id) return 0;
+    for (WdToplevel *t = st->list; t; t = t->next) {
+        if (t->closed) continue;
+        if (t->app_id && !strcasecmp(t->app_id, app_id)) {
+            zwlr_foreign_toplevel_handle_v1_close(t->handle);
+            n++;
+        }
+    }
+    return n;
+}

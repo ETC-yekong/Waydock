@@ -81,10 +81,32 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err);
  * ~/.config/waydock/waydock.conf, or /etc/waydock/waydock.conf. */
 bool config_load_default(WaydockConfig *cfg, const char **err);
 
+/* Resolve the effective config file path (see config_load_default), or NULL
+ * if none exists. The pointer is valid until the next call. */
+const char *config_default_path(void);
+
 /* Free everything owned by cfg and reset it to defaults. */
 void config_free(WaydockConfig *cfg);
 
 /* Fill cfg with built-in defaults. */
 void config_set_defaults(WaydockConfig *cfg);
+
+/* Add an entry to the pinned list (if not already present). The string is
+ * copied. Returns 0 on success, 1 if already present. */
+int config_pin(WaydockConfig *cfg, const char *entry);
+
+/* Remove an entry from the pinned list. Returns 0 if removed, 1 if absent. */
+int config_unpin(WaydockConfig *cfg, const char *entry);
+
+/* Set the contents of the pinned list (replacing it). n==0 clears it. */
+void config_set_pinned(WaydockConfig *cfg, char **entries, int n);
+
+/* Get the current pinned list contents. Returns NULL if none. The returned
+ * pointer is owned by cfg. */
+char **config_get_pinned(const WaydockConfig *cfg, int *n);
+
+/* Write the whole configuration back to `path` (for the settings GUI and
+ * pin/unpin persistence). Returns 0 on success. */
+int config_save(const WaydockConfig *cfg, const char *path);
 
 #endif

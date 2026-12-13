@@ -11,12 +11,38 @@
 /* Maximum number of windows shown in the selector menu. */
 #define WD_MENU_MAX_ITEMS 16
 
+/* Maximum number of entries in the right-click context menu. */
+#define WD_CTX_MAX_ITEMS 12
+
+/* Context-menu action kinds. The `ctx_action` enum plus a small payload
+ * (the app under the cursor) lets main.c react after the menu closes. */
+typedef enum {
+    WD_CTX_LAUNCH = 1,   /* launch the app */
+    WD_CTX_CLOSE_ALL,    /* close all windows of this app */
+    WD_CTX_PIN,          /* pin the app to the dock */
+    WD_CTX_UNPIN,        /* unpin the app from the dock */
+    WD_CTX_SETTINGS,     /* open the settings GUI */
+    WD_CTX_QUIT,         /* quit waydock */
+} WdCtxAction;
+
+/* A single context-menu entry. */
+typedef struct {
+    const char *label;    /* display text */
+    WdCtxAction action;   /* action kind */
+    bool enabled;         /* false = greyed out */
+} WdCtxItem;
+
 /* Window selector popup: a small layer-shell surface listing the windows of
- * one application so the user can pick which one to focus. */
+ * one application so the user can pick which one to focus. The same surface
+ * machinery (overlay layer, double anchor + margins) also serves the
+ * right-click context menu: when `ctx_count > 0` the list is rendered from
+ * `ctx_items` instead of `windows`. */
 typedef struct WdMenu {
     WaylandState *wl;
     WaydockConfig *cfg;
     WdToplevelState *toplevels;
+
+    WdOutput *output;       /* monitor the popup is shown on */
 
     struct wl_surface *surface;
     struct zwlr_layer_surface_v1 *layer_surface;
@@ -36,6 +62,16 @@ typedef struct WdMenu {
     WdToplevel *windows[WD_MENU_MAX_ITEMS];
     int window_count;
 
+    /* Context menu (when ctx_count > 0). */
+    WdCtxItem ctx_items[WD_CTX_MAX_ITEMS];
+    int ctx_count;
+    void *ctx_cookie;       /* opaque payload passed back on selection */
+
+    /* Context-menu selection callback. Called after menu_hide() when an
+     * entry was chosen (act != 0), with the cookie from menu_show_context. */
+    void (*ctx_cb)(void *userdata, WdCtxAction act, void *cookie);
+    void *ctx_cb_userdata;
+
     /* Screen position of the anchor (dock icon), in output-local logical
      * coordinates. */
     int anchor_x, anchor_y;
@@ -45,9 +81,10 @@ typedef struct WdMenu {
     void *on_close_data;
 } WdMenu;
 
-/* Initialize the menu (creates the layer surface, initially hidden). */
+/* Initialize the menu (creates the layer surface, initially hidden).
+ * `output` selects the monitor the popup will be shown on; NULL = default. */
 bool menu_init(WdMenu *menu, WaylandState *wl, WaydockConfig *cfg,
-               WdToplevelState *toplevels);
+               WdToplevelState *toplevels, WdOutput *output);
 
 void menu_destroy(WdMenu *menu);
 
@@ -58,6 +95,18 @@ void menu_show(WdMenu *menu, const char *app_id, int anchor_x, int anchor_y);
 void menu_hide(WdMenu *menu);
 
 bool menu_is_visible(const WdMenu *menu);
+
+/* Show the right-click context menu at the given anchor position (output
+ * coordinates) with `count` entries from `items`. `cookie` is stored in
+ * ctx_cookie and passed back through on_ctx_select. */
+void menu_show_context(WdMenu *menu, int anchor_x, int anchor_y,
+                       const WdCtxItem *items, int count, void *cookie);
+
+/* Context-menu selection callback (may be NULL). The menu is hidden before
+ * this fires. */
+void menu_set_ctx_cb(WdMenu *menu, void (*cb)(void *userdata, WdCtxAction act,
+                                              void *cookie),
+                     void *userdata);
 
 /* Render + commit the menu surface. */
 void menu_render(WdMenu *menu);

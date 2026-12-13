@@ -36,6 +36,7 @@ static int create_shm_file(size_t size) {
 }
 
 static int menu_scale(const WdMenu *m) {
+    if (m->output) return m->output->scale > 0 ? m->output->scale : 1;
     return m->wl->output_scale > 0 ? m->wl->output_scale : 1;
 }
 
@@ -73,8 +74,10 @@ static const struct zwlr_layer_surface_v1_listener menu_layer_listener = {
 static bool menu_create_surface(WdMenu *m) {
     if (m->surface) return true;
     m->surface = wl_compositor_create_surface(m->wl->compositor);
+    struct wl_output *out = m->output ? m->output->output
+                            : (m->wl->focused ? m->wl->focused->output : NULL);
     m->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        m->wl->layer_shell, m->surface, m->wl->output,
+        m->wl->layer_shell, m->surface, out,
         ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-menu");
     if (!m->layer_surface) {
         wl_surface_destroy(m->surface);
@@ -114,11 +117,12 @@ static void menu_teardown_surface(WdMenu *m) {
 }
 
 bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
-               WdToplevelState *toplevels) {
+               WdToplevelState *toplevels, WdOutput *output) {
     memset(m, 0, sizeof(*m));
     m->wl = wl;
     m->cfg = cfg;
     m->toplevels = toplevels;
+    m->output = output;
     m->hover_index = -1;
     /* Surfaces are created lazily on show(). */
     return true;
@@ -129,6 +133,106 @@ void menu_destroy(WdMenu *m) {
     free(m->app_id);
     memset(m, 0, sizeof(*m));
 }
+
+/* ---------------- context menu ---------------- */
+
+void menu_set_ctx_cb(WdMenu *m, void (*cb)(void *, WdCtxAction, void *),
+                     void *userdata) {
+    m->ctx_cb = cb;
+    m->ctx_cb_userdata = userdata;
+}
+
+void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
+                       const WdCtxItem *items, int count, void *cookie) {
+    (void)anchor_y; /* placement is output-relative, like menu_show */
+    if (count <= 0 || count > WD_CTX_MAX_ITEMS) return;
+
+    menu_teardown_surface(m);
+    if (!menu_create_surface(m)) return;
+
+    free(m->app_id);
+    m->app_id = NULL;
+    m->window_count = 0;
+    m->ctx_count = count;
+    m->ctx_cookie = cookie;
+    for (int i = 0; i < count; i++) m->ctx_items[i] = items[i];
+
+    m->anchor_x = anchor_x;
+    m->hover_index = -1;
+
+    /* Size: widest label. */
+    cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    cairo_t *cr = cairo_create(tmp);
+    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
+                           CAIRO_FONT_WEIGHT_NORMAL);
+    cairo_set_font_size(cr, 13.0);
+    int maxw = 120;
+    for (int i = 0; i < count; i++) {
+        cairo_text_extents_t te;
+        cairo_text_extents(cr, items[i].label, &te);
+        int w = (int)te.width + MENU_PAD * 2 + 20;
+        if (w > maxw) maxw = w;
+    }
+    cairo_destroy(cr);
+    cairo_surface_destroy(tmp);
+    if (maxw > MENU_MAX_W) maxw = MENU_MAX_W;
+    int w = maxw;
+    int h = MENU_PAD * 2 + count * MENU_ROW_H;
+
+    /* Place above the dock edge like the selector, but at the clicked icon. */
+    int output_w = m->output ? m->output->logical_width
+                             : m->wl->output_width_logical;
+    int output_h = m->output ? m->output->logical_height
+                             : m->wl->output_height_logical;
+    if (output_w <= 0) output_w = 1700;
+    if (output_h <= 0) output_h = 1000;
+
+    int margin_left = 0, margin_right = 0, margin_top = 0, margin_bottom = 0;
+    uint32_t anchor = 0;
+    switch (m->cfg->position) {
+    case WD_POS_TOP:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+        margin_top = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_left = anchor_x - w / 2;
+        break;
+    case WD_POS_LEFT:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        margin_left = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_top = anchor_x - h / 2;
+        break;
+    case WD_POS_RIGHT:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        margin_right = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_top = anchor_x - h / 2;
+        break;
+    case WD_POS_BOTTOM:
+    default:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+        margin_bottom = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_left = anchor_x - w / 2;
+        break;
+    }
+    if (margin_left < 0) margin_left = 0;
+    if (margin_top < 0) margin_top = 0;
+    if (margin_left + w > output_w) margin_left = output_w - w;
+    if (margin_top + h > output_h) margin_top = output_h - h;
+
+    zwlr_layer_surface_v1_set_anchor(m->layer_surface, anchor);
+    zwlr_layer_surface_v1_set_margin(m->layer_surface,
+                                     margin_top, margin_right,
+                                     margin_bottom, margin_left);
+    zwlr_layer_surface_v1_set_size(m->layer_surface, (uint32_t)w, (uint32_t)h);
+
+    m->configured = false;
+    m->visible = true;
+    wl_surface_commit(m->surface);
+}
+
+/* ---------------- window selector ---------------- */
 
 /* Measure the widest title to size the menu. */
 static int menu_measure_width(WdMenu *m) {
@@ -153,6 +257,7 @@ static int menu_measure_width(WdMenu *m) {
 
 void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     (void)anchor_y; /* placement uses output-relative geometry below */
+    m->ctx_count = 0; /* window selector replaces any context menu */
     m->window_count = toplevel_collect_matching(m->toplevels, app_id,
                                                 m->windows, WD_MENU_MAX_ITEMS);
     if (m->window_count <= 0) return;  /* nothing to show */
@@ -172,8 +277,10 @@ void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     int h = MENU_PAD * 2 + m->window_count * MENU_ROW_H;
 
     /* Position: anchor to the same screen edge as the dock, using margins. */
-    int output_w = m->wl->output_width_logical;
-    int output_h = m->wl->output_height_logical;
+    int output_w = m->output ? m->output->logical_width
+                             : m->wl->output_width_logical;
+    int output_h = m->output ? m->output->logical_height
+                             : m->wl->output_height_logical;
     if (output_w <= 0) output_w = 1700;
     if (output_h <= 0) output_h = 1000;
 
@@ -236,6 +343,7 @@ void menu_hide(WdMenu *m) {
     m->has_pointer = false;
     m->hover_index = -1;
     m->window_count = 0; /* stale toplevel pointers must never be drawn again */
+    m->ctx_count = 0;    /* context entries are transient */
 
     /* Destroy the entire surface + buffer. Detaching with a NULL buffer or
      * shrinking to 1x1 left stale content mapped on niri, which then showed
@@ -274,6 +382,25 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
                            CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(cr, 13.0);
+
+    /* Context menu entries (right-click) take over the list. */
+    if (m->ctx_count > 0) {
+        for (int i = 0; i < m->ctx_count; i++) {
+            double y = MENU_PAD + i * MENU_ROW_H;
+            if (i == m->hover_index && m->has_pointer) {
+                cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
+                cairo_rectangle(cr, 4, y, w - 8, MENU_ROW_H);
+                cairo_fill(cr);
+            }
+            cairo_set_source_rgba(cr,
+                                  m->ctx_items[i].enabled ? 0.92 : 0.45,
+                                  m->ctx_items[i].enabled ? 0.92 : 0.45,
+                                  m->ctx_items[i].enabled ? 0.95 : 0.5, 1.0);
+            cairo_move_to(cr, MENU_PAD + 10, y + MENU_ROW_H / 2.0 + 5);
+            cairo_show_text(cr, m->ctx_items[i].label);
+        }
+        return;
+    }
 
     for (int i = 0; i < m->window_count; i++) {
         WdToplevel *t = m->windows[i];
@@ -369,8 +496,9 @@ void menu_handle_leave(WdMenu *m) {
 void menu_handle_motion(WdMenu *m, int x, int y) {
     m->pointer_x = x;
     m->pointer_y = y;
+    int n = m->ctx_count > 0 ? m->ctx_count : m->window_count;
     int hover = -1;
-    for (int i = 0; i < m->window_count; i++) {
+    for (int i = 0; i < n; i++) {
         double ry = MENU_PAD + i * MENU_ROW_H;
         if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {
             hover = i;
@@ -386,6 +514,25 @@ void menu_handle_motion(WdMenu *m, int x, int y) {
 bool menu_handle_click(WdMenu *m, int x, int y, uint32_t button) {
     (void)button;
     if (!m->visible) return false;
+
+    /* Context menu: fire the selection callback on an enabled entry. */
+    if (m->ctx_count > 0) {
+        for (int i = 0; i < m->ctx_count; i++) {
+            double ry = MENU_PAD + i * MENU_ROW_H;
+            if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {
+                if (!m->ctx_items[i].enabled) return true;
+                WdCtxAction act = m->ctx_items[i].action;
+                void *cookie = m->ctx_cookie;
+                m->ctx_count = 0; /* no redraw of stale context items */
+                menu_hide(m);
+                if (m->ctx_cb) m->ctx_cb(m->ctx_cb_userdata, act, cookie);
+                return true;
+            }
+        }
+        menu_hide(m);
+        return true;
+    }
+
     for (int i = 0; i < m->window_count; i++) {
         double ry = MENU_PAD + i * MENU_ROW_H;
         if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {

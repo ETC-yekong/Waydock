@@ -23,6 +23,7 @@ typedef enum {
 typedef struct {
     WdApp *app;            /* parsed .desktop entry (may be NULL if unresolvable) */
     char *match_id;        /* app_id used to match toplevels (independent of app) */
+    char *pin_entry;       /* original pinned config string, or NULL if running */
     cairo_surface_t *icon; /* rendered icon surface */
     WdItemSource source;
     bool running;          /* has at least one matching toplevel */
@@ -36,6 +37,8 @@ typedef struct {
     WdIconTheme theme;
     WdToplevelState *toplevels;
     struct WdMenu *menu;    /* window selector popup (owned by main) */
+
+    WdOutput *output;       /* the monitor this dock lives on */
 
     struct wl_surface *surface;
     struct zwlr_layer_surface_v1 *layer_surface;
@@ -65,12 +68,17 @@ void dock_rebuild_items(Dock *dock);
  * Returns the item index, or -1 if not present. */
 int dock_find_item_by_app_id(Dock *dock, const char *app_id);
 
-/* Create the dock: build layer surface, load pinned apps and icons. */
+/* Create the dock on the given output: build layer surface, load pinned
+ * apps and icons. `output` may be NULL to use the compositor default. */
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
-                 WdToplevelState *toplevels);
+                 WdToplevelState *toplevels, WdOutput *output);
 
 /* Destroy the dock and free resources. */
 void dock_destroy(Dock *dock);
+
+/* Re-apply a new configuration to an existing dock (hot reload): re-resolve
+ * the icon theme, update layer-surface anchor/margin, rebuild items. */
+void dock_reload(Dock *dock, WaydockConfig *new_cfg);
 
 /* Redraw the dock contents into the shm buffer and commit. */
 void dock_render(Dock *dock);

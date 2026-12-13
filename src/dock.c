@@ -13,6 +13,8 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "menu.h"
 
+#include <linux/input-event-codes.h>
+
 /* ---------------- shm buffer helpers ---------------- */
 
 /* Create an anonymous shared-memory fd using memfd_create (no filesystem
@@ -88,6 +90,7 @@ static void dock_free_item(WdDockItem *it) {
         free(it->app);
     }
     free(it->match_id);
+    free(it->pin_entry);
 }
 
 static void dock_clear_items(Dock *dock) {
@@ -108,6 +111,7 @@ static const char *item_match_id(const WdDockItem *it) {
 
 /* Output scale factor (HiDPI), >= 1. */
 static int dock_scale(const Dock *dock) {
+    if (dock->output) return dock->output->scale > 0 ? dock->output->scale : 1;
     return dock->wl->output_scale > 0 ? dock->wl->output_scale : 1;
 }
 
@@ -194,6 +198,7 @@ void dock_rebuild_items(Dock *dock) {
             memset(it, 0, sizeof(*it));
             it->app = app;
             it->match_id = strdup(item_match_id(it));
+            it->pin_entry = strdup(cfg->pinned[i]);
             it->source = WD_ITEM_PINNED;
             it->icon = dock_load_icon(dock, app);
         }
@@ -237,11 +242,12 @@ static void dock_apply_size(Dock *dock) {
 }
 
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
-                 WdToplevelState *toplevels) {
+                 WdToplevelState *toplevels, WdOutput *output) {
     memset(dock, 0, sizeof(*dock));
     dock->wl = wl;
     dock->cfg = cfg;
     dock->toplevels = toplevels;
+    dock->output = output;
     dock->hover_index = -1;
 
     dock->theme = icon_theme_resolve(cfg);
@@ -251,8 +257,11 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
     dock->surface = wl_compositor_create_surface(wl->compositor);
     wl_surface_add_listener(dock->surface, &surface_listener, dock);
 
+    struct wl_output *out = output ? output->output :
+                            (wl->focused ? wl->focused->output :
+                             (wl->output_count > 0 ? wl->outputs[0].output : NULL));
     dock->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        wl->layer_shell, dock->surface, wl->output,
+        wl->layer_shell, dock->surface, out,
         wayland_layer_value(cfg->layer), "waydock");
     zwlr_layer_surface_v1_add_listener(dock->layer_surface, &layer_listener, dock);
 
@@ -291,6 +300,28 @@ void dock_destroy(Dock *dock) {
     dock_clear_items(dock);
     icon_theme_free(&dock->theme);
     memset(dock, 0, sizeof(*dock));
+}
+
+/* Re-apply a new configuration without destroying the layer surface:
+ * re-resolve the icon theme, update anchor/margin, rebuild items and
+ * request the new size. The caller must hide any open popup first. */
+void dock_reload(Dock *dock, WaydockConfig *new_cfg) {
+    dock->cfg = new_cfg;
+
+    icon_theme_free(&dock->theme);
+    dock->theme = icon_theme_resolve(new_cfg);
+
+    if (dock->layer_surface) {
+        zwlr_layer_surface_v1_set_anchor(
+            dock->layer_surface,
+            wayland_anchor_value(new_cfg->position, new_cfg->alignment));
+        zwlr_layer_surface_v1_set_margin(dock->layer_surface, new_cfg->margin,
+                                         new_cfg->margin, new_cfg->margin,
+                                         new_cfg->margin);
+    }
+
+    dock_rebuild_items(dock);
+    dock->dirty = true;
 }
 
 /* ---------------- layout ---------------- */
@@ -372,18 +403,18 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
     cairo_arc(cr, r, r, r, M_PI, 3 * M_PI_2);
     cairo_close_path(cr);
 
-    double a = ((cfg->bg_color >> 24) & 0xFF) / 255.0;
-    double rr = ((cfg->bg_color >> 16) & 0xFF) / 255.0;
-    double gg = ((cfg->bg_color >> 8) & 0xFF) / 255.0;
-    double bb = (cfg->bg_color & 0xFF) / 255.0;
+    double rr = ((cfg->bg_color >> 24) & 0xFF) / 255.0;
+    double gg = ((cfg->bg_color >> 16) & 0xFF) / 255.0;
+    double bb = ((cfg->bg_color >> 8) & 0xFF) / 255.0;
+    double a = (cfg->bg_color & 0xFF) / 255.0;
     cairo_set_source_rgba(cr, rr, gg, bb, a);
     cairo_fill_preserve(cr);
 
     if (cfg->border_width > 0) {
-        double ba = ((cfg->border_color >> 24) & 0xFF) / 255.0;
-        double br = ((cfg->border_color >> 16) & 0xFF) / 255.0;
-        double bg = ((cfg->border_color >> 8) & 0xFF) / 255.0;
-        double bb2 = (cfg->border_color & 0xFF) / 255.0;
+        double br = ((cfg->border_color >> 24) & 0xFF) / 255.0;
+        double bg = ((cfg->border_color >> 16) & 0xFF) / 255.0;
+        double bb2 = ((cfg->border_color >> 8) & 0xFF) / 255.0;
+        double ba = (cfg->border_color & 0xFF) / 255.0;
         cairo_set_source_rgba(cr, br, bg, bb2, ba);
         cairo_set_line_width(cr, cfg->border_width);
         cairo_stroke(cr);
@@ -548,47 +579,78 @@ void dock_render(Dock *dock) {
 
 /* ---------------- input ---------------- */
 
+/* Absolute position (in output-local logical pixels, along the dock's free
+ * axis) of an item's center. The dock is placed by layer-shell with
+ * anchor + margins; recompute the same geometry the compositor uses. */
+static int dock_icon_anchor(const Dock *dock, const WdDockItem *it) {
+    int ow = dock->output ? dock->output->logical_width
+                          : dock->wl->output_width_logical;
+    int oh = dock->output ? dock->output->logical_height
+                          : dock->wl->output_height_logical;
+    if (ow <= 0) ow = 1700;
+    if (oh <= 0) oh = 1000;
+    bool horiz = (dock->cfg->position == WD_POS_BOTTOM ||
+                  dock->cfg->position == WD_POS_TOP);
+    if (horiz) {
+        int dock_left;
+        if (dock->cfg->alignment == WD_ALIGN_START)
+            dock_left = dock->cfg->margin;
+        else if (dock->cfg->alignment == WD_ALIGN_END)
+            dock_left = ow - dock->width - dock->cfg->margin;
+        else
+            dock_left = (ow - dock->width) / 2;
+        return dock_left + it->x + it->w / 2;
+    }
+    int dock_top;
+    if (dock->cfg->alignment == WD_ALIGN_START)
+        dock_top = dock->cfg->margin;
+    else if (dock->cfg->alignment == WD_ALIGN_END)
+        dock_top = oh - dock->height - dock->cfg->margin;
+    else
+        dock_top = (oh - dock->height) / 2;
+    return dock_top + it->y + it->h / 2;
+}
+
+/* Build and show the right-click context menu for an item. The cookie is
+ * the item pointer; it stays valid for the synchronous callback. */
+static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
+    if (!dock->menu) return;
+    WdCtxItem items[WD_CTX_MAX_ITEMS];
+    int n = 0;
+    bool pinned = (it->source == WD_ITEM_PINNED);
+
+    if (!it->running)
+        items[n++] = (WdCtxItem){"Launch", WD_CTX_LAUNCH, true};
+    else
+        items[n++] = (WdCtxItem){"Close all windows", WD_CTX_CLOSE_ALL, true};
+    items[n++] = pinned ? (WdCtxItem){"Unpin", WD_CTX_UNPIN, true}
+                        : (WdCtxItem){"Pin to dock", WD_CTX_PIN, true};
+    items[n++] = (WdCtxItem){"Settings", WD_CTX_SETTINGS, true};
+    items[n++] = (WdCtxItem){"Quit", WD_CTX_QUIT, true};
+
+    /* Show on this dock's monitor. */
+    if (dock->menu->output != dock->output)
+        dock->menu->output = dock->output;
+    menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n, it);
+}
+
 void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
-    (void)button;
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
         if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
+            if (button == BTN_RIGHT) {
+                dock_show_context_menu(dock, it);
+                return;
+            }
             const char *appid = item_match_id(it);
             if (dock->cfg->click_activate && it->running && appid) {
                 /* Multiple windows -> let the user pick via a popup menu. */
                 if (it->window_count > 1 && dock->menu) {
-                    /* Icon center in output coordinates. The dock is placed
-                     * by layer-shell; compute the absolute anchor from the
-                     * logical output size and alignment. */
-                    int ow = dock->wl->output_width_logical;
-                    int oh = dock->wl->output_height_logical;
-                    if (ow <= 0) ow = 1700;
-                    if (oh <= 0) oh = 1000;
-                    bool horiz = (dock->cfg->position == WD_POS_BOTTOM ||
-                                  dock->cfg->position == WD_POS_TOP);
-                    int center = it->x + it->w / 2;
-                    int anchor;
-                    if (horiz) {
-                        /* dock's left edge on the output */
-                        int dock_left;
-                        if (dock->cfg->alignment == WD_ALIGN_START)
-                            dock_left = dock->cfg->margin;
-                        else if (dock->cfg->alignment == WD_ALIGN_END)
-                            dock_left = ow - dock->width - dock->cfg->margin;
-                        else
-                            dock_left = (ow - dock->width) / 2;
-                        anchor = dock_left + center;
-                    } else {
-                        int dock_top;
-                        if (dock->cfg->alignment == WD_ALIGN_START)
-                            dock_top = dock->cfg->margin;
-                        else if (dock->cfg->alignment == WD_ALIGN_END)
-                            dock_top = oh - dock->height - dock->cfg->margin;
-                        else
-                            dock_top = (oh - dock->height) / 2;
-                        anchor = dock_top + (it->y + it->h / 2);
-                    }
-                    menu_show(dock->menu, appid, anchor, 0);
+                    /* Show the selector on this dock's monitor. */
+                    if (dock->menu->output != dock->output)
+                        dock->menu->output = dock->output;
+                    menu_show(dock->menu, appid,
+                              dock_icon_anchor(dock, it), 0);
                 } else {
                     toplevel_activate_by_app_id(dock->toplevels, appid);
                 }

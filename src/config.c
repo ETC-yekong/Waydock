@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void config_set_defaults(WaydockConfig *cfg) {
     memset(cfg, 0, sizeof(*cfg));
@@ -243,20 +244,30 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
 }
 
 bool config_load_default(WaydockConfig *cfg, const char **err) {
+    const char *path = config_default_path();
+    if (path && config_load(cfg, path, err)) return true;
+    return false;
+}
+
+/* Resolve the effective config file path: $XDG_CONFIG_HOME/waydock/waydock.conf,
+ * else ~/.config/waydock/waydock.conf, else /etc/waydock/waydock.conf.
+ * Returns NULL when none exists. The returned pointer is valid until the
+ * next call. */
+const char *config_default_path(void) {
+    static char path[512];
     const char *xdg = getenv("XDG_CONFIG_HOME");
-    char path[512];
     if (xdg && *xdg) {
         snprintf(path, sizeof(path), "%s/waydock/waydock.conf", xdg);
-        if (config_load(cfg, path, err)) return true;
+        if (access(path, F_OK) == 0) return path;
     }
     const char *home = getenv("HOME");
     if (home && *home) {
         snprintf(path, sizeof(path), "%s/.config/waydock/waydock.conf", home);
-        if (config_load(cfg, path, err)) return true;
+        if (access(path, F_OK) == 0) return path;
     }
     snprintf(path, sizeof(path), "/etc/waydock/waydock.conf");
-    if (config_load(cfg, path, err)) return true;
-    return false;
+    if (access(path, F_OK) == 0) return path;
+    return NULL;
 }
 
 void config_free(WaydockConfig *cfg) {
@@ -266,4 +277,128 @@ void config_free(WaydockConfig *cfg) {
     for (int i = 0; i < cfg->pinned_count; i++) free(cfg->pinned[i]);
     free(cfg->pinned);
     config_set_defaults(cfg);
+}
+
+/* ---- runtime pinned-list editing (right-click context menu) ---- */
+
+int config_pin(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->pinned_count; i++)
+        if (!strcmp(cfg->pinned[i], entry)) return 1;
+    append_pinned(cfg, entry);
+    return 0;
+}
+
+int config_unpin(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->pinned_count; i++) {
+        if (!strcmp(cfg->pinned[i], entry)) {
+            free(cfg->pinned[i]);
+            memmove(&cfg->pinned[i], &cfg->pinned[i + 1],
+                    (cfg->pinned_count - i - 1) * sizeof(char *));
+            cfg->pinned_count--;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void config_set_pinned(WaydockConfig *cfg, char **entries, int n) {
+    for (int i = 0; i < cfg->pinned_count; i++) free(cfg->pinned[i]);
+    free(cfg->pinned);
+    cfg->pinned = NULL;
+    cfg->pinned_count = 0;
+    for (int i = 0; i < n; i++) append_pinned(cfg, entries[i]);
+}
+
+char **config_get_pinned(const WaydockConfig *cfg, int *n) {
+    if (n) *n = cfg->pinned_count;
+    return cfg->pinned;
+}
+
+/* ---- persistence ---- */
+
+static const char *pos_str(WdPosition p) {
+    switch (p) {
+    case WD_POS_BOTTOM: return "bottom";
+    case WD_POS_TOP: return "top";
+    case WD_POS_LEFT: return "left";
+    case WD_POS_RIGHT: return "right";
+    }
+    return "bottom";
+}
+
+static const char *align_str(WdAlignment a) {
+    switch (a) {
+    case WD_ALIGN_CENTER: return "center";
+    case WD_ALIGN_START: return "start";
+    case WD_ALIGN_END: return "end";
+    }
+    return "center";
+}
+
+static const char *layer_str(WdLayer l) {
+    switch (l) {
+    case WD_LAYER_BOTTOM: return "bottom";
+    case WD_LAYER_TOP: return "top";
+    case WD_LAYER_OVERLAY: return "overlay";
+    }
+    return "bottom";
+}
+
+static const char *bool_str(bool b) { return b ? "true" : "false"; }
+
+static const char *style_str(WdIconStyle s) {
+    return s == WD_ICON_STYLE_SYMBOLIC ? "symbolic" : "full";
+}
+
+/* Write the whole configuration back to `path`. Returns 0 on success. */
+int config_save(const WaydockConfig *cfg, const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+
+    fprintf(f, "# waydock configuration (written by waydock)\n\n");
+    fprintf(f, "[dock]\n");
+    fprintf(f, "position = %s\n", pos_str(cfg->position));
+    fprintf(f, "align = %s\n", align_str(cfg->alignment));
+    fprintf(f, "layer = %s\n", layer_str(cfg->layer));
+    fprintf(f, "width = %d\n", cfg->width);
+    fprintf(f, "thickness = %d\n", cfg->thickness);
+    fprintf(f, "icon-size = %d\n", cfg->icon_size);
+    fprintf(f, "icon-spacing = %d\n", cfg->icon_spacing);
+    fprintf(f, "padding = %d\n", cfg->padding);
+    fprintf(f, "margin = %d\n", cfg->margin);
+    fprintf(f, "corner-radius = %d\n", cfg->corner_radius);
+    if (cfg->output) fprintf(f, "output = %s\n", cfg->output);
+    fprintf(f, "\n");
+
+    fprintf(f, "[style]\n");
+    fprintf(f, "background-color = %08x\n", cfg->bg_color);
+    fprintf(f, "border-color = %08x\n", cfg->border_color);
+    fprintf(f, "border-width = %d\n", cfg->border_width);
+    fprintf(f, "\n");
+
+    fprintf(f, "[icons]\n");
+    if (cfg->icon_theme) fprintf(f, "theme = %s\n", cfg->icon_theme);
+    fprintf(f, "style = %s\n", style_str(cfg->icon_style));
+    fprintf(f, "theme-size = %d\n", cfg->icon_theme_size);
+    fprintf(f, "\n");
+
+    fprintf(f, "[behavior]\n");
+    fprintf(f, "show-pinned = %s\n", bool_str(cfg->show_pinned));
+    fprintf(f, "show-running = %s\n", bool_str(cfg->show_running));
+    fprintf(f, "show-window-count = %s\n", bool_str(cfg->show_window_count));
+    fprintf(f, "click-activate = %s\n", bool_str(cfg->click_activate));
+    fprintf(f, "\n");
+
+    if (cfg->pinned_count > 0) {
+        fprintf(f, "[pinned]\n");
+        for (int i = 0; i < cfg->pinned_count; i++)
+            fprintf(f, "app = %s\n", cfg->pinned[i]);
+        fprintf(f, "\n");
+    }
+    if (cfg->has_background && cfg->background_image)
+        fprintf(f, "[background]\nimage = %s\n", cfg->background_image);
+
+    return fclose(f) == 0 ? 0 : -1;
 }

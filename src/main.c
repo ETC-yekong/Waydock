@@ -12,6 +12,8 @@
 #include "toplevel.h"
 #include "wayland.h"
 
+#include <sys/stat.h>
+
 #ifndef WAYDOCK_VERSION
 #define WAYDOCK_VERSION "unknown"
 #endif
@@ -20,8 +22,134 @@
 static volatile sig_atomic_t g_running = 1;
 
 /* Surfaces for pointer event routing. */
-static Dock *g_dock = NULL;
+#define WD_MAX_OUTPUTS 16
+static Dock g_docks[WD_MAX_OUTPUTS];
+static int g_dock_count = 0;
+static bool g_dock_initialized[WD_MAX_OUTPUTS];
 static WdMenu *g_menu = NULL;
+
+/* The dock that currently has pointer focus (for event routing). */
+static Dock *g_dock = NULL;
+
+/* Current live configuration (heap-allocated so hot reload can swap it). */
+static WaydockConfig *g_cfg = NULL;
+
+/* Config file we watch for changes (NULL = never / display-socket default). */
+static const char *g_config_path = NULL;
+static struct timespec g_config_mtime = {0};
+
+static void cfg_update_mtime(void) {
+    if (!g_config_path) return;
+    struct stat st;
+    if (stat(g_config_path, &st) == 0) g_config_mtime = st.st_mtim;
+}
+
+static bool cfg_changed(void) {
+    if (!g_config_path) return false;
+    struct stat st;
+    if (stat(g_config_path, &st) != 0) return false;
+    return st.st_mtim.tv_sec != g_config_mtime.tv_sec ||
+           st.st_mtim.tv_nsec != g_config_mtime.tv_nsec;
+}
+
+/* Hot reload: parse the config file into a fresh config and, on success,
+ * swap it in and refresh every dock. On failure the old config stays. */
+static void cfg_hot_reload(void) {
+    const char *err = NULL;
+    WaydockConfig *fresh = calloc(1, sizeof(*fresh));
+    config_set_defaults(fresh);
+    bool loaded = g_config_path ? config_load(fresh, g_config_path, &err)
+                                : config_load_default(fresh, &err);
+    if (!loaded) {
+        fprintf(stderr, "waydock: reload failed (%s); keeping current "
+                        "config\n", err ? err : "unknown error");
+        config_free(fresh);
+        return;
+    }
+
+    /* The menu holds pointers into the toplevel list, which does not change;
+     * but it caches cfg too, so refresh it. Pointers into the old cfg values
+     * (e.g. position) are only read transiently, so swapping is safe. */
+    WaydockConfig *old = g_cfg;
+    g_cfg = fresh;
+
+    for (int i = 0; i < g_dock_count; i++) {
+        dock_reload(&g_docks[i], fresh);
+        g_docks[i].dirty = true;
+    }
+    if (g_menu) {
+        if (menu_is_visible(g_menu)) menu_hide(g_menu);
+        g_menu->cfg = fresh;
+    }
+    cfg_update_mtime();
+    config_free(old);
+    fprintf(stderr, "waydock: config reloaded\n");
+}
+
+/* ---- right-click context menu actions ---- */
+
+/* Persist the current cfg to the watched config file, then re-arm the mtime
+ * so the main loop's change detector does not immediately reload. */
+static void cfg_persist(WaydockConfig *cfg) {
+    if (!g_config_path) {
+        fprintf(stderr, "waydock: no config file to persist to\n");
+        return;
+    }
+    if (config_save(cfg, g_config_path) != 0)
+        fprintf(stderr, "waydock: failed to write config to %s\n",
+                g_config_path);
+    cfg_update_mtime();
+}
+
+static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
+    (void)userdata;
+    WdDockItem *it = cookie;
+
+    /* Locate the dock owning this item (the menu cookie is the item). */
+    Dock *d = NULL;
+    for (int i = 0; i < g_dock_count && !d; i++) {
+        for (int j = 0; j < g_docks[i].item_count; j++) {
+            if (&g_docks[i].items[j] == it) { d = &g_docks[i]; break; }
+        }
+    }
+    if (!d || !g_cfg) return;
+
+    const char *entry = it->pin_entry ? it->pin_entry : it->match_id;
+    switch (act) {
+    case WD_CTX_LAUNCH:
+        if (it->app) app_launch(it->app);
+        break;
+    case WD_CTX_CLOSE_ALL:
+        if (it->match_id)
+            toplevel_close_by_app_id(d->toplevels, it->match_id);
+        break;
+    case WD_CTX_PIN:
+        if (entry && config_pin(g_cfg, entry) == 0) {
+            cfg_persist(g_cfg);
+            for (int i = 0; i < g_dock_count; i++) {
+                dock_rebuild_items(&g_docks[i]);
+                g_docks[i].dirty = true;
+            }
+        }
+        break;
+    case WD_CTX_UNPIN:
+        if (entry && config_unpin(g_cfg, entry) == 0) {
+            cfg_persist(g_cfg);
+            for (int i = 0; i < g_dock_count; i++) {
+                dock_rebuild_items(&g_docks[i]);
+                g_docks[i].dirty = true;
+            }
+        }
+        break;
+    case WD_CTX_SETTINGS:
+        /* The settings GUI is a separate overlay popup; wire it up later. */
+        fprintf(stderr, "waydock: settings GUI not implemented yet\n");
+        break;
+    case WD_CTX_QUIT:
+        g_running = 0;
+        break;
+    }
+}
 
 static void on_signal(int sig) {
     (void)sig;
@@ -41,13 +169,29 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
     if (g_menu && surface == g_menu->surface) {
         g_pointer_target = 2;
         menu_handle_enter(g_menu, x, y);
-    } else if (g_dock && surface == g_dock->surface) {
-        g_pointer_target = 1;
-        g_dock->wl->last_serial = serial;
-        g_dock->wl->pointer_inside_dock = true;
-        g_dock->has_pointer = true;
-        dock_handle_motion(g_dock, x, y);
+        return;
     }
+    /* Find which dock this surface belongs to. */
+    for (int i = 0; i < g_dock_count; i++) {
+        Dock *d = &g_docks[i];
+        if (surface == d->surface) {
+            g_pointer_target = 1;
+            g_dock = d;
+            d->wl->last_serial = serial;
+            d->wl->pointer_inside_dock = true;
+            d->has_pointer = true;
+            /* An enter can arrive without a preceding motion (e.g. a virtual
+             * pointer teleporting onto the surface); keep the stored click
+             * position in sync so button events use the right coords. */
+            d->wl->pointer_x = x;
+            d->wl->pointer_y = y;
+            dock_handle_motion(d, x, y);
+            /* Track the output under the pointer for window selectors. */
+            if (d->output) d->wl->focused = d->output;
+            return;
+        }
+    }
+    g_dock = NULL;
 }
 
 static void pointer_leave(void *data, struct wl_pointer *pointer,
@@ -59,6 +203,7 @@ static void pointer_leave(void *data, struct wl_pointer *pointer,
         g_dock->wl->pointer_inside_dock = false;
         g_dock->has_pointer = false;
         dock_handle_leave(g_dock);
+        g_dock = NULL;
     }
     g_pointer_target = 0;
 }
@@ -153,13 +298,15 @@ static const struct wl_pointer_listener pointer_listener = {
     .axis_relative_direction = pointer_axis_relative_direction,
 };
 
-/* Called when a toplevel changes; rebuild the item list and redraw. */
+/* Called when a toplevel changes; refresh all docks. */
 static void on_toplevel_change(void *data) {
-    Dock *dock = data;
+    (void)data;
     /* The menu holds pointers into the toplevel list; close it on change. */
     if (g_menu && menu_is_visible(g_menu)) menu_hide(g_menu);
-    dock_rebuild_items(dock);
-    dock->dirty = true;
+    for (int i = 0; i < g_dock_count; i++) {
+        dock_rebuild_items(&g_docks[i]);
+        g_docks[i].dirty = true;
+    }
 }
 
 /* ---------------- main ---------------- */
@@ -184,19 +331,26 @@ int main(int argc, char **argv) {
         }
     }
 
-    WaydockConfig cfg;
-    config_set_defaults(&cfg);
+    WaydockConfig *cfg = calloc(1, sizeof(*cfg));
+    config_set_defaults(cfg);
     const char *err = NULL;
-    bool loaded = config_path ? config_load(&cfg, config_path, &err)
-                              : config_load_default(&cfg, &err);
+    bool loaded = config_path ? config_load(cfg, config_path, &err)
+                              : config_load_default(cfg, &err);
     if (!loaded) {
         if (err) fprintf(stderr, "waydock: %s; using defaults\n", err);
         else fprintf(stderr, "waydock: no config found; using defaults\n");
     }
+    g_cfg = cfg;
+
+    /* Resolve the effective config file path so we can watch it for changes.
+     * An explicitly-passed path is watched even if it does not exist yet. */
+    g_config_path = config_path ? config_path : config_default_path();
+    cfg_update_mtime();
 
     WaylandState wl;
-    if (!wayland_init(&wl, &cfg)) {
-        config_free(&cfg);
+    if (!wayland_init(&wl, cfg)) {
+        config_free(cfg);
+        g_cfg = NULL;
         return 1;
     }
 
@@ -214,22 +368,44 @@ int main(int argc, char **argv) {
                         "running-window indicators disabled\n");
     }
 
-    Dock dock;
-    if (!dock_create(&dock, &wl, &cfg, &toplevels)) {
-        config_free(&cfg);
+    /* Create one dock per output. On single-output setups this is exactly
+     * one dock on the configured/focused monitor. */
+    memset(g_docks, 0, sizeof(g_docks));
+    memset(g_dock_initialized, 0, sizeof(g_dock_initialized));
+    g_dock_count = 0;
+
+    WdMenu menu = {0};
+    bool menu_ok = menu_init(&menu, &wl, cfg, &toplevels,
+                             wl.focused ? wl.focused : NULL);
+    if (menu_ok) menu_set_ctx_cb(&menu, on_ctx_action, NULL);
+
+    for (int i = 0; i < wl.output_count; i++) {
+        WdOutput *out = &wl.outputs[i];
+        if (g_dock_count >= WD_MAX_OUTPUTS) break;
+        Dock *d = &g_docks[g_dock_count];
+        if (!dock_create(d, &wl, cfg, &toplevels, out)) {
+            fprintf(stderr, "waydock: failed to create dock for output %s\n",
+                    out->name ? out->name : "?");
+            continue;
+        }
+        if (menu_ok) d->menu = &menu;
+        g_dock_initialized[g_dock_count] = true;
+        g_dock_count++;
+    }
+    if (g_dock_count == 0) {
+        fprintf(stderr, "waydock: no usable output\n");
+        menu_destroy(&menu);
+        toplevel_destroy(&toplevels);
         wayland_destroy(&wl);
+        config_free(cfg);
+        g_cfg = NULL;
         return 1;
     }
 
-    WdMenu menu;
-    if (menu_init(&menu, &wl, &cfg, &toplevels)) {
-        dock.menu = &menu;
-    }
+    g_menu = menu_ok ? &menu : NULL;
+    g_dock = &g_docks[0];
 
-    g_dock = &dock;
-    g_menu = &menu;
-
-    toplevel_set_change_cb(&toplevels, on_toplevel_change, &dock);
+    toplevel_set_change_cb(&toplevels, on_toplevel_change, NULL);
 
     if (wl.pointer) {
         wl_pointer_add_listener(wl.pointer, &pointer_listener, NULL);
@@ -268,19 +444,27 @@ int main(int argc, char **argv) {
         }
         wl_display_dispatch_pending(wl.display);
 
-        /* Redraw if toplevel state changed (e.g. window opened/closed). */
-        if (dock.dirty) {
-            dock_render(&dock);
-            dock.dirty = false;
+        /* Redraw docks that need it (toplevel changed etc.). */
+        for (int i = 0; i < g_dock_count; i++) {
+            if (g_docks[i].dirty) {
+                dock_render(&g_docks[i]);
+                g_docks[i].dirty = false;
+            }
         }
+
+        /* Hot reload: pick up config file edits. */
+        if (cfg_changed()) cfg_hot_reload();
     }
 
     g_dock = NULL;
     g_menu = NULL;
     menu_destroy(&menu);
-    dock_destroy(&dock);
+    for (int i = 0; i < g_dock_count; i++) dock_destroy(&g_docks[i]);
+    g_dock_count = 0;
     toplevel_destroy(&toplevels);
     wayland_destroy(&wl);
-    config_free(&cfg);
+    config_free(cfg);
+    free(cfg);
+    g_cfg = NULL;
     return 0;
 }
