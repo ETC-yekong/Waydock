@@ -52,6 +52,7 @@ set(SOURCES
     src/wayland.c
     src/dock.c
     src/menu.c
+    src/settings.c
     src/app.c
     src/icon.c
     src/toplevel.c

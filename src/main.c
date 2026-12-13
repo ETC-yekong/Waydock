@@ -9,6 +9,7 @@
 #include "config.h"
 #include "dock.h"
 #include "menu.h"
+#include "settings.h"
 #include "toplevel.h"
 #include "wayland.h"
 
@@ -27,6 +28,7 @@ static Dock g_docks[WD_MAX_OUTPUTS];
 static int g_dock_count = 0;
 static bool g_dock_initialized[WD_MAX_OUTPUTS];
 static WdMenu *g_menu = NULL;
+static WdSettings *g_settings = NULL;
 
 /* The dock that currently has pointer focus (for event routing). */
 static Dock *g_dock = NULL;
@@ -81,6 +83,12 @@ static void cfg_hot_reload(void) {
         if (menu_is_visible(g_menu)) menu_hide(g_menu);
         g_menu->cfg = fresh;
     }
+    if (g_settings) {
+        /* A hot reload may clobber values the dialog is mid-edit on; if the
+         * dialog is open, keep its view of the config but re-point the cfg
+         * pointer so edits apply to the new config. */
+        settings_refresh_cfg(g_settings, fresh);
+    }
     cfg_update_mtime();
     config_free(old);
     fprintf(stderr, "waydock: config reloaded\n");
@@ -99,6 +107,20 @@ static void cfg_persist(WaydockConfig *cfg) {
         fprintf(stderr, "waydock: failed to write config to %s\n",
                 g_config_path);
     cfg_update_mtime();
+}
+
+/* Settings-dialog edit callback: `apply` is true when the user pressed
+ * Apply (persist to disk); otherwise the change is live only. Either way
+ * the docks must be relaid out to reflect the new values. */
+static void on_settings_change(void *userdata, bool apply) {
+    (void)userdata;
+    if (!g_cfg) return;
+    for (int i = 0; i < g_dock_count; i++) {
+        dock_reload(&g_docks[i], g_cfg);
+        g_docks[i].dirty = true;
+        dock_render(&g_docks[i]);
+    }
+    if (apply) cfg_persist(g_cfg);
 }
 
 static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
@@ -142,8 +164,11 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         break;
     case WD_CTX_SETTINGS:
-        /* The settings GUI is a separate overlay popup; wire it up later. */
-        fprintf(stderr, "waydock: settings GUI not implemented yet\n");
+        /* Open the settings dialog on the dock's monitor. */
+        if (g_settings) {
+            menu_hide(g_menu);
+            settings_open(g_settings, d->output);
+        }
         break;
     case WD_CTX_QUIT:
         g_running = 0;
@@ -158,7 +183,8 @@ static void on_signal(int sig) {
 
 /* ---------------- pointer handling ---------------- */
 
-/* Which surface currently has pointer focus: 0=none, 1=dock, 2=menu. */
+/* Which surface currently has pointer focus: 0=none, 1=dock, 2=menu,
+ * 3=settings dialog. */
 static int g_pointer_target = 0;
 
 static void pointer_enter(void *data, struct wl_pointer *pointer,
@@ -166,6 +192,12 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
                           wl_fixed_t sx, wl_fixed_t sy) {
     (void)data; (void)pointer;
     int x = wl_fixed_to_int(sx), y = wl_fixed_to_int(sy);
+    if (g_settings && settings_is_open(g_settings) &&
+        surface == g_settings->surface) {
+        g_pointer_target = 3;
+        settings_handle_enter(g_settings, x, y);
+        return;
+    }
     if (g_menu && surface == g_menu->surface) {
         g_pointer_target = 2;
         menu_handle_enter(g_menu, x, y);
@@ -197,7 +229,9 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
 static void pointer_leave(void *data, struct wl_pointer *pointer,
                           uint32_t serial, struct wl_surface *surface) {
     (void)data; (void)pointer; (void)serial; (void)surface;
-    if (g_pointer_target == 2) {
+    if (g_pointer_target == 3) {
+        settings_handle_leave(g_settings);
+    } else if (g_pointer_target == 2) {
         menu_handle_leave(g_menu);
     } else if (g_pointer_target == 1 && g_dock) {
         g_dock->wl->pointer_inside_dock = false;
@@ -212,7 +246,9 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
                            uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
     (void)data; (void)pointer; (void)time;
     int x = wl_fixed_to_int(sx), y = wl_fixed_to_int(sy);
-    if (g_pointer_target == 2) {
+    if (g_pointer_target == 3) {
+        settings_handle_motion(g_settings, x, y);
+    } else if (g_pointer_target == 2) {
         menu_handle_motion(g_menu, x, y);
     } else if (g_pointer_target == 1 && g_dock) {
         g_dock->wl->pointer_x = x;
@@ -225,6 +261,20 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                            uint32_t serial, uint32_t time, uint32_t button,
                            uint32_t state) {
     (void)data; (void)pointer; (void)time;
+
+    /* Settings dialog takes priority: it consumes presses and releases
+     * (slider dragging needs both). Clicking outside the dialog dismisses
+     * it (a "cancel" without applying). */
+    if (g_settings && settings_is_open(g_settings)) {
+        if (g_pointer_target == 3) {
+            settings_handle_click(g_settings, g_settings->pointer_x,
+                                  g_settings->pointer_y, button, state);
+        } else if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+            settings_close(g_settings);
+        }
+        return;
+    }
+
     if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
 
     if (g_menu && menu_is_visible(g_menu)) {
@@ -405,6 +455,14 @@ int main(int argc, char **argv) {
     g_menu = menu_ok ? &menu : NULL;
     g_dock = &g_docks[0];
 
+    WdSettings settings = {0};
+    bool settings_ok = settings_init(&settings, &wl, cfg,
+                                     wl.focused ? wl.focused : NULL);
+    if (settings_ok) {
+        settings_set_on_change(&settings, on_settings_change, NULL);
+        g_settings = &settings;
+    }
+
     toplevel_set_change_cb(&toplevels, on_toplevel_change, NULL);
 
     if (wl.pointer) {
@@ -458,6 +516,8 @@ int main(int argc, char **argv) {
 
     g_dock = NULL;
     g_menu = NULL;
+    g_settings = NULL;
+    settings_destroy(&settings);
     menu_destroy(&menu);
     for (int i = 0; i < g_dock_count; i++) dock_destroy(&g_docks[i]);
     g_dock_count = 0;

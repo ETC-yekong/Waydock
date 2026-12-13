@@ -27,6 +27,7 @@ static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t version) {
     WaylandState *wl = data;
     (void)registry;
+    (void)version;
 
     if (!strcmp(interface, wl_compositor_interface.name)) {
         wl->compositor =
