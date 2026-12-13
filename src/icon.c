@@ -1,0 +1,356 @@
+#include "icon.h"
+
+#include <glib.h>
+#include <librsvg/rsvg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ---------------- helpers ---------------- */
+
+static char *xdg_config_home_path(const char *rel) {
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg) return g_build_filename(xdg, rel, NULL);
+    const char *home = getenv("HOME");
+    if (home && *home) return g_build_filename(home, ".config", rel, NULL);
+    return NULL;
+}
+
+static char *read_file_string(const char *path) {
+    char *contents = NULL;
+    gsize len = 0;
+    if (g_file_get_contents(path, &contents, &len, NULL)) return contents;
+    return NULL;
+}
+
+/* Read the default icon theme from GTK settings (settings.ini or gsettings). */
+static char *system_icon_theme(void) {
+    char *theme = NULL;
+
+    /* gsettings override (common on GNOME) */
+    char *path = xdg_config_home_path("gtk-3.0/settings.ini");
+    if (path) {
+        char *txt = read_file_string(path);
+        if (txt) {
+            char **lines = g_strsplit(txt, "\n", -1);
+            bool in_settings = false;
+            for (int i = 0; lines[i]; i++) {
+                char *l = g_strstrip(lines[i]);
+                if (l[0] == '[') {
+                    in_settings = !strcmp(l, "[Settings]");
+                    continue;
+                }
+                if (in_settings && g_str_has_prefix(l, "gtk-icon-theme-name")) {
+                    char *eq = strchr(l, '=');
+                    if (eq) {
+                        char *v = g_strstrip(eq + 1);
+                        if (*v) theme = g_strdup(v);
+                    }
+                }
+            }
+            g_strfreev(lines);
+            g_free(txt);
+        }
+        g_free(path);
+    }
+    return theme;
+}
+
+static char *theme_index_path(const char *dir, const char *name) {
+    return g_build_filename(dir, name, "index.theme", NULL);
+}
+
+static bool dir_exists(const char *p) {
+    return g_file_test(p, G_FILE_TEST_IS_DIR);
+}
+
+WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
+    WdIconTheme t = {0};
+
+    const char *name = cfg->icon_theme && *cfg->icon_theme ? cfg->icon_theme : NULL;
+    char *sys = NULL;
+    if (!name) sys = system_icon_theme();
+    if (!name) name = sys;
+    if (!name) name = "hicolor";
+
+    /* Search base dirs. */
+    const char *xdg_home = getenv("XDG_DATA_HOME");
+    const char *xdg_dirs = getenv("XDG_DATA_DIRS");
+
+    char *home_icons = NULL;
+    if (xdg_home && *xdg_home) {
+        home_icons = g_build_filename(xdg_home, "icons", NULL);
+    } else {
+        const char *h = getenv("HOME");
+        if (h && *h) home_icons = g_build_filename(h, ".local/share/icons", NULL);
+    }
+
+    const char *dirs = (xdg_dirs && *xdg_dirs) ? xdg_dirs : "/usr/local/share:/usr/share";
+    char **parts = g_strsplit(dirs, ":", -1);
+    /* Put $XDG_DATA_HOME/icons (or ~/.local/share/icons) first. */
+    char **icon_dirs = g_new0(char *, 17);
+    int ndirs = 0;
+    if (home_icons) icon_dirs[ndirs++] = home_icons, home_icons = NULL;
+    for (int i = 0; parts[i] && ndirs < 15; i++) {
+        if (*parts[i] == '\0') continue;
+        icon_dirs[ndirs++] = g_build_filename(parts[i], "icons", NULL);
+    }
+
+    /* Choose the first base dir that contains the theme. */
+    for (int i = 0; i < ndirs; i++) {
+        if (dir_exists(theme_index_path(icon_dirs[i], name))) {
+            t.base_dir = g_strdup(icon_dirs[i]);
+            t.theme = g_strdup(name);
+            break;
+        }
+    }
+
+    /* Fallback: hicolor in any dir. */
+    if (!t.base_dir) {
+        for (int i = 0; i < ndirs; i++) {
+            if (dir_exists(theme_index_path(icon_dirs[i], "hicolor"))) {
+                t.base_dir = g_strdup(icon_dirs[i]);
+                t.theme = g_strdup("hicolor");
+                break;
+            }
+        }
+    }
+    if (!t.base_dir) {
+        for (int i = 0; i < ndirs; i++) {
+            if (dir_exists(icon_dirs[i])) {
+                t.base_dir = g_strdup(icon_dirs[i]);
+                t.theme = g_strdup(name);
+                break;
+            }
+        }
+    }
+
+    g_strfreev(parts);
+    for (int i = 0; i < ndirs; i++) g_free(icon_dirs[i]);
+    g_free(icon_dirs);
+    g_free(home_icons);
+    g_free(sys);
+    return t;
+}
+
+void icon_theme_free(WdIconTheme *theme) {
+    g_free(theme->theme);
+    g_free(theme->base_dir);
+    theme->theme = NULL;
+    theme->base_dir = NULL;
+}
+
+/* ---------------- icon lookup ---------------- */
+
+/* Read a .theme file's `key = value` pairs. Returns a GKeyFile-like lookup. */
+static GKeyFile *read_index_theme(const char *path) {
+    GKeyFile *kf = g_key_file_new();
+    GError *err = NULL;
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, &err)) {
+        g_clear_error(&err);
+        g_key_file_free(kf);
+        return NULL;
+    }
+    return kf;
+}
+
+static char *theme_get(GKeyFile *kf, const char *group, const char *key) {
+    return g_key_file_get_string(kf, group, key, NULL);
+}
+
+static bool gkf_has(GKeyFile *kf, const char *group, const char *key) {
+    return g_key_file_has_key(kf, group, key, NULL);
+}
+
+/* Recursively resolve an icon file path per the freedesktop icon theme spec.
+ * `dir` = base icon directory (contains index.theme), `theme` = theme name,
+ * `name` = icon name (may already contain a path or extension). */
+static char *lookup_icon_file(const char *dir, const char *theme, const char *name,
+                              const WaydockConfig *cfg, int depth) {
+    if (depth > 10) return NULL;
+
+    /* If name is an absolute path, use it directly. */
+    if (g_path_is_absolute(name)) {
+        return g_file_test(name, G_FILE_TEST_IS_REGULAR) ? g_strdup(name) : NULL;
+    }
+
+    /* If name has an extension, don't try variant suffixes. */
+    char *ext = strrchr(name, '.');
+    bool has_ext = ext && (strcmp(ext, ".png") == 0 || strcmp(ext, ".svg") == 0 ||
+                           strcmp(ext, ".xpm") == 0);
+
+    char *index_path = theme_index_path(dir, theme);
+    GKeyFile *kf = read_index_theme(index_path);
+    g_free(index_path);
+
+    char *directories = kf ? theme_get(kf, "Icon Theme", "Directories") : NULL;
+    if (!directories) {
+        if (kf) g_key_file_free(kf);
+        return NULL;
+    }
+
+    char **dirs = g_strsplit(directories, ",", -1);
+    char *result = NULL;
+
+    /* Build the candidate suffixes. For symbolic, prefer -symbolic. */
+    const char *suffixes[4];
+    int nsuf = 0;
+    if (cfg->icon_style == WD_ICON_STYLE_SYMBOLIC && !has_ext) {
+        suffixes[nsuf++] = "-symbolic";
+    }
+    suffixes[nsuf++] = "";
+
+    for (int i = 0; dirs[i] && !result; i++) {
+        char *d = g_strstrip(dirs[i]);
+
+        for (int s = 0; s < nsuf && !result; s++) {
+            const char *suffix = suffixes[s];
+            char *base = g_strdup_printf("%s%s", name, suffix);
+            /* try svg then png */
+            const char *exts[] = {".svg", ".png", ".xpm", NULL};
+            if (has_ext) {
+                char *cand = g_build_filename(dir, theme, d, base, NULL);
+                if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) result = cand;
+                else g_free(cand);
+            } else {
+                for (int e = 0; exts[e] && !result; e++) {
+                    char *fn = g_strdup_printf("%s%s", base, exts[e]);
+                    char *cand = g_build_filename(dir, theme, d, fn, NULL);
+                    if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) result = cand;
+                    else g_free(cand);
+                    g_free(fn);
+                }
+            }
+            g_free(base);
+        }
+    }
+
+    g_strfreev(dirs);
+    g_free(directories);
+
+    /* Inherit from parent theme. */
+    if (!result && kf && gkf_has(kf, "Icon Theme", "Inherits")) {
+        char *inherits = theme_get(kf, "Icon Theme", "Inherits");
+        char **parents = g_strsplit(inherits, ",", -1);
+        for (int i = 0; parents[i] && !result; i++) {
+            char *p = g_strstrip(parents[i]);
+            if (strcmp(p, theme) == 0) continue;
+            result = lookup_icon_file(dir, p, name, cfg, depth + 1);
+        }
+        g_strfreev(parents);
+        g_free(inherits);
+    }
+
+    /* Fall back to hicolor. */
+    if (!result && strcmp(theme, "hicolor") != 0) {
+        result = lookup_icon_file(dir, "hicolor", name, cfg, depth + 1);
+    }
+
+    if (kf) g_key_file_free(kf);
+    return result;
+}
+
+/* ---------------- loading ---------------- */
+
+static cairo_surface_t *load_svg_at(const char *path, int size) {
+    GError *err = NULL;
+    RsvgHandle *h = rsvg_handle_new_from_file(path, &err);
+    if (!h) {
+        if (err) g_clear_error(&err);
+        return NULL;
+    }
+
+    double w = size, hh = size;
+    if (!rsvg_handle_get_intrinsic_size_in_pixels(h, &w, &hh)) {
+        /* keep square default */
+        w = hh = size;
+    }
+
+    cairo_surface_t *surf =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    cairo_t *cr = cairo_create(surf);
+    cairo_scale(cr, (double)size / w, (double)size / hh);
+
+    RsvgRectangle viewport = {
+        .x = 0, .y = 0, .width = w, .height = hh,
+    };
+    GError *rerr = NULL;
+    bool ok = rsvg_handle_render_document(h, cr, &viewport, &rerr);
+    if (rerr) g_clear_error(&rerr);
+
+    cairo_destroy(cr);
+    g_object_unref(h);
+    if (!ok) {
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    return surf;
+}
+
+static cairo_surface_t *load_png_at(const char *path, int size) {
+    cairo_surface_t *src = cairo_image_surface_create_from_png(path);
+    if (cairo_surface_status(src) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(src);
+        return NULL;
+    }
+    int w = cairo_image_surface_get_width(src);
+    int h = cairo_image_surface_get_height(src);
+
+    cairo_surface_t *dst =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    cairo_t *cr = cairo_create(dst);
+    double scale = (double)size / (w > h ? w : h);
+    cairo_translate(cr, (size - w * scale) / 2.0, (size - h * scale) / 2.0);
+    cairo_scale(cr, scale, scale);
+    cairo_set_source_surface(cr, src, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(src);
+    return dst;
+}
+
+cairo_surface_t *icon_load_path(const char *path, int size) {
+    if (!path || !*path) return NULL;
+    if (g_str_has_suffix(path, ".svg")) return load_svg_at(path, size);
+    if (g_str_has_suffix(path, ".png")) return load_png_at(path, size);
+    /* try both */
+    cairo_surface_t *s = load_svg_at(path, size);
+    if (!s) s = load_png_at(path, size);
+    return s;
+}
+
+cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
+                           const char *name, int size) {
+    if (!theme || !theme->base_dir || !name || !*name) return NULL;
+
+    char *file = lookup_icon_file(theme->base_dir, theme->theme, name, cfg, 0);
+    if (!file) return NULL;
+    cairo_surface_t *s = icon_load_path(file, size);
+    g_free(file);
+    return s;
+}
+
+cairo_surface_t *icon_load_or_fallback(const WdIconTheme *theme,
+                                       const WaydockConfig *cfg, const char *name,
+                                       int size) {
+    cairo_surface_t *s = icon_load(theme, cfg, name, size);
+    if (s) return s;
+    if (name && *name) {
+        /* Try without extension. */
+        char *base = g_strdup(name);
+        char *dot = strrchr(base, '.');
+        if (dot) *dot = '\0';
+        s = icon_load(theme, cfg, base, size);
+        g_free(base);
+    }
+    if (s) return s;
+    /* Generic fallback icon. */
+    s = icon_load(theme, cfg, "application-x-executable", size);
+    if (s) return s;
+    s = icon_load(theme, cfg, "application-default-icon", size);
+    if (s) return s;
+    s = icon_load(theme, cfg, "text-x-generic", size);
+    if (s) return s;
+    return NULL;
+}

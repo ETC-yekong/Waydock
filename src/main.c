@@ -1,0 +1,188 @@
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "config.h"
+#include "dock.h"
+#include "toplevel.h"
+#include "wayland.h"
+
+/* Set by signal handlers to request graceful shutdown. */
+static volatile sig_atomic_t g_running = 1;
+
+static void on_signal(int sig) {
+    (void)sig;
+    g_running = 0;
+}
+
+/* ---------------- pointer handling ---------------- */
+
+static void pointer_enter(void *data, struct wl_pointer *pointer,
+                          uint32_t serial, struct wl_surface *surface,
+                          wl_fixed_t sx, wl_fixed_t sy) {
+    (void)pointer; (void)serial; (void)surface;
+    Dock *dock = data;
+    dock->wl->last_serial = serial;
+    dock->wl->pointer_inside_dock = true;
+    dock->has_pointer = true;
+    dock_handle_motion(dock, wl_fixed_to_int(sx), wl_fixed_to_int(sy));
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer,
+                          uint32_t serial, struct wl_surface *surface) {
+    (void)pointer; (void)serial; (void)surface;
+    Dock *dock = data;
+    dock->wl->pointer_inside_dock = false;
+    dock->has_pointer = false;
+    dock_handle_leave(dock);
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer,
+                           uint32_t time, wl_fixed_t sx, wl_fixed_t sy) {
+    (void)pointer; (void)time;
+    Dock *dock = data;
+    dock->wl->pointer_x = wl_fixed_to_int(sx);
+    dock->wl->pointer_y = wl_fixed_to_int(sy);
+    dock_handle_motion(dock, dock->wl->pointer_x, dock->wl->pointer_y);
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer,
+                           uint32_t serial, uint32_t time, uint32_t button,
+                           uint32_t state) {
+    (void)pointer; (void)time;
+    Dock *dock = data;
+    dock->wl->last_serial = serial;
+    dock->wl->last_button = button;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        dock_handle_click(dock, dock->wl->pointer_x, dock->wl->pointer_y,
+                          button);
+    }
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer,
+                         uint32_t time, uint32_t axis, wl_fixed_t value) {
+    (void)data; (void)pointer; (void)time; (void)axis; (void)value;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+};
+
+/* Called when a toplevel changes; mark the dock dirty for redraw. */
+static void on_toplevel_change(void *data) {
+    Dock *dock = data;
+    dock->dirty = true;
+}
+
+/* ---------------- main ---------------- */
+
+static void print_usage(const char *prog) {
+    printf("waydock - a minimal Wayland dock\n");
+    printf("usage: %s [-c CONFIG] [-h]\n", prog);
+    printf("  -c CONFIG  path to config file (default: XDG config)\n");
+    printf("  -h         show this help\n");
+}
+
+int main(int argc, char **argv) {
+    const char *config_path = NULL;
+    int opt;
+    while ((opt = getopt(argc, argv, "c:h")) != -1) {
+        switch (opt) {
+        case 'c': config_path = optarg; break;
+        case 'h': print_usage(argv[0]); return 0;
+        default: print_usage(argv[0]); return 1;
+        }
+    }
+
+    WaydockConfig cfg;
+    config_set_defaults(&cfg);
+    const char *err = NULL;
+    bool loaded = config_path ? config_load(&cfg, config_path, &err)
+                              : config_load_default(&cfg, &err);
+    if (!loaded) {
+        if (err) fprintf(stderr, "waydock: %s; using defaults\n", err);
+        else fprintf(stderr, "waydock: no config found; using defaults\n");
+    }
+
+    WaylandState wl;
+    if (!wayland_init(&wl, &cfg)) {
+        config_free(&cfg);
+        return 1;
+    }
+
+    WdToplevelState toplevels;
+    if (wl.toplevel_manager) {
+        toplevel_init(&toplevels, wl.toplevel_manager, wl.seat);
+    } else {
+        memset(&toplevels, 0, sizeof(toplevels));
+        fprintf(stderr, "waydock: compositor lacks foreign-toplevel; "
+                        "running-window indicators disabled\n");
+    }
+
+    Dock dock;
+    if (!dock_create(&dock, &wl, &cfg, &toplevels)) {
+        config_free(&cfg);
+        wayland_destroy(&wl);
+        return 1;
+    }
+
+    toplevel_set_change_cb(&toplevels, on_toplevel_change, &dock);
+
+    if (wl.pointer) {
+        wl_pointer_add_listener(wl.pointer, &pointer_listener, &dock);
+    }
+
+    /* Graceful shutdown on SIGINT/SIGTERM. */
+    struct sigaction sa = {0};
+    sa.sa_handler = on_signal;
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+
+    /* Main loop: poll the display fd so the signal flag is honored promptly. */
+    int wlfd = wl_display_get_fd(wl.display);
+    while (g_running) {
+        /* Flush any pending requests and read pending events. */
+        while (wl_display_prepare_read(wl.display) != 0) {
+            wl_display_dispatch_pending(wl.display);
+            if (!g_running) break;
+        }
+        if (!g_running) break;
+        wl_display_flush(wl.display);
+
+        struct pollfd pfd = {.fd = wlfd, .events = POLLIN};
+        int pr = poll(&pfd, 1, 200); /* 200 ms timeout to re-check g_running */
+        if (pr < 0) {
+            if (errno == EINTR) {
+                wl_display_cancel_read(wl.display);
+                continue;
+            }
+            break;
+        }
+        if (pr == 0) {
+            wl_display_cancel_read(wl.display);
+        } else {
+            wl_display_read_events(wl.display);
+        }
+        wl_display_dispatch_pending(wl.display);
+
+        /* Redraw if toplevel state changed (e.g. window opened/closed). */
+        if (dock.dirty) {
+            dock_render(&dock);
+            dock.dirty = false;
+        }
+    }
+
+    dock_destroy(&dock);
+    toplevel_destroy(&toplevels);
+    wayland_destroy(&wl);
+    config_free(&cfg);
+    return 0;
+}

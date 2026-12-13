@@ -1,0 +1,90 @@
+#ifndef WAYDOCK_CONFIG_H
+#define WAYDOCK_CONFIG_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Dock position along a screen edge. */
+typedef enum {
+    WD_POS_BOTTOM = 0,
+    WD_POS_TOP,
+    WD_POS_LEFT,
+    WD_POS_RIGHT,
+} WdPosition;
+
+/* Alignment of the dock along its axis. */
+typedef enum {
+    WD_ALIGN_CENTER = 0,
+    WD_ALIGN_START,
+    WD_ALIGN_END,
+} WdAlignment;
+
+/* Layer-shell layer. */
+typedef enum {
+    WD_LAYER_BOTTOM = 0,
+    WD_LAYER_TOP,
+    WD_LAYER_OVERLAY,
+} WdLayer;
+
+/* Icon rendering style. */
+typedef enum {
+    WD_ICON_STYLE_SYMBOLIC = 0, /* use -symbolic variants when available */
+    WD_ICON_STYLE_FULL,         /* full color icons */
+} WdIconStyle;
+
+typedef struct {
+    /* position & size */
+    WdPosition position;
+    WdAlignment alignment;
+    WdLayer layer;
+    int width;          /* dock length along its axis; 0 = auto-fit content */
+    int thickness;      /* dock thickness (height for horizontal, width for vertical) */
+    int icon_size;      /* rendered icon size in px */
+    int icon_spacing;   /* gap between icons in px */
+    int padding;        /* inner padding around the icon group */
+    int margin;         /* gap from screen edge */
+    int corner_radius;
+
+    /* colors (0xRRGGBBAA) */
+    uint32_t bg_color;
+    uint32_t border_color;
+    int border_width;
+
+    /* behavior */
+    bool show_pinned;
+    bool show_running;
+    bool only_running;      /* hide pinned apps that are not running */
+    bool click_activate;    /* activate window on click when possible */
+
+    /* icon theme */
+    char *icon_theme;       /* NULL = system default */
+    WdIconStyle icon_style;
+    int icon_theme_size;    /* requested theme size for icon lookup */
+
+    /* pinned applications: .desktop file ids, absolute paths, or app ids */
+    char **pinned;
+    int pinned_count;
+
+    /* output */
+    char *output;           /* output name, NULL = default output */
+
+    /* background */
+    bool has_background;
+    char *background_image; /* NULL = solid color background */
+} WaydockConfig;
+
+/* Load configuration from `path`. On failure returns false and fills *err
+ * (if non-NULL) with a static error string. */
+bool config_load(WaydockConfig *cfg, const char *path, const char **err);
+
+/* Load from the first existing path among: $XDG_CONFIG_HOME/waydock/waydock.conf,
+ * ~/.config/waydock/waydock.conf, or /etc/waydock/waydock.conf. */
+bool config_load_default(WaydockConfig *cfg, const char **err);
+
+/* Free everything owned by cfg and reset it to defaults. */
+void config_free(WaydockConfig *cfg);
+
+/* Fill cfg with built-in defaults. */
+void config_set_defaults(WaydockConfig *cfg);
+
+#endif

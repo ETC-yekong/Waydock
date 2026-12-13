@@ -1,0 +1,199 @@
+#include "app.h"
+
+#include <glib.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Candidate search directories for .desktop files, in order. */
+static const char *const data_dirs_hint[] = {
+    "applications",
+};
+
+static char *find_in_data_dirs(const char *rel) {
+    /* Build a search list: $XDG_DATA_HOME, then $XDG_DATA_DIRS. */
+    const char *xdg_home = getenv("XDG_DATA_HOME");
+    const char *xdg_dirs = getenv("XDG_DATA_DIRS");
+    char *dirs = NULL;
+
+    if (xdg_home && *xdg_home) {
+        dirs = g_strdup(xdg_home);
+    } else {
+        const char *home = getenv("HOME");
+        if (home && *home) dirs = g_strdup_printf("%s/.local/share", home);
+    }
+
+    if (xdg_dirs && *xdg_dirs) {
+        char *joined = dirs ? g_strdup_printf("%s:%s", dirs, xdg_dirs) : g_strdup(xdg_dirs);
+        g_free(dirs);
+        dirs = joined;
+    } else {
+        char *joined = dirs ? g_strdup_printf("%s:/usr/local/share:/usr/share", dirs) : g_strdup("/usr/local/share:/usr/share");
+        g_free(dirs);
+        dirs = joined;
+    }
+
+    char *found = NULL;
+    char **parts = g_strsplit(dirs, ":", -1);
+    for (int i = 0; parts[i]; i++) {
+        if (*parts[i] == '\0') continue;
+        for (size_t d = 0; d < G_N_ELEMENTS(data_dirs_hint); d++) {
+            char *cand = g_build_filename(parts[i], data_dirs_hint[d], rel, NULL);
+            if (g_file_test(cand, G_FILE_TEST_IS_REGULAR)) {
+                found = cand;
+                goto out;
+            }
+            g_free(cand);
+        }
+    }
+out:
+    g_strfreev(parts);
+    g_free(dirs);
+    return found;
+}
+
+char *app_resolve_desktop(const char *entry) {
+    if (!entry || !*entry) return NULL;
+
+    /* Absolute path. */
+    if (g_path_is_absolute(entry)) {
+        return g_file_test(entry, G_FILE_TEST_IS_REGULAR) ? g_strdup(entry) : NULL;
+    }
+
+    /* Already ends in .desktop. */
+    if (g_str_has_suffix(entry, ".desktop")) {
+        return find_in_data_dirs(entry);
+    }
+
+    /* Bare id: append .desktop. */
+    char *rel = g_strdup_printf("%s.desktop", entry);
+    char *found = find_in_data_dirs(rel);
+    g_free(rel);
+    return found;
+}
+
+/* Strip quoting and unescape a .desktop Exec-style value into `out`.
+ * Handles %-field removal minimally (%f %F %u %U %i %c %k are dropped). */
+static void unescape_exec(const char *in, char *out, size_t outsz) {
+    size_t o = 0;
+    size_t n = strlen(in);
+    for (size_t i = 0; i < n && o + 1 < outsz; i++) {
+        char c = in[i];
+        if (c == '%' && i + 1 < n) {
+            char f = in[i + 1];
+            if (f == 'f' || f == 'F' || f == 'u' || f == 'U' || f == 'i' ||
+                f == 'c' || f == 'k' || f == '%') {
+                if (f == '%') out[o++] = '%';
+                i++; /* drop the field */
+                continue;
+            }
+        }
+        out[o++] = c;
+    }
+    out[o] = '\0';
+}
+
+/* Minimal .desktop key parser. Returns a newly allocated value for key, or NULL. */
+static char *desktop_get(const char *path, const char *key) {
+    FILE *f = fopen(path, "r");
+    if (!f) return NULL;
+
+    char line[2048];
+    bool in_desktop = false;
+    char *result = NULL;
+
+    while (fgets(line, sizeof(line), f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+
+        if (line[0] == '[') {
+            in_desktop = !strcmp(line, "[Desktop Entry]");
+            continue;
+        }
+        if (!in_desktop) continue;
+        if (line[0] == '#' || line[0] == '\0') continue;
+
+        /* localized keys like Name[zh_CN] */
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        char kbuf[256];
+        size_t klen = (size_t)(eq - line);
+        if (klen >= sizeof(kbuf)) continue;
+        memcpy(kbuf, line, klen);
+        kbuf[klen] = '\0';
+        /* strip locale suffix */
+        char *bracket = strchr(kbuf, '[');
+        if (bracket) *bracket = '\0';
+
+        if (strcmp(kbuf, key) == 0) {
+            g_free(result);
+            result = g_strdup(eq + 1);
+        }
+    }
+    fclose(f);
+    return result;
+}
+
+bool app_parse(const char *desktop_path, WdApp *app) {
+    memset(app, 0, sizeof(*app));
+
+    const char *base = strrchr(desktop_path, '/');
+    base = base ? base + 1 : desktop_path;
+    app->id = g_strdup(base);
+    /* strip .desktop suffix for id */
+    if (g_str_has_suffix(app->id, ".desktop")) {
+        app->id[strlen(app->id) - 8] = '\0';
+    }
+
+    app->path = g_strdup(desktop_path);
+    app->name = desktop_get(desktop_path, "Name");
+    app->generic = desktop_get(desktop_path, "GenericName");
+    app->icon = desktop_get(desktop_path, "Icon");
+    app->exec = desktop_get(desktop_path, "Exec");
+    app->wm_class = desktop_get(desktop_path, "StartupWMClass");
+
+    /* Skip non-application entries. */
+    char *type = desktop_get(desktop_path, "Type");
+    bool ok_type = !type || !strcmp(type, "Application");
+    g_free(type);
+    if (!ok_type || !app->name || !app->exec) {
+        app_free(app);
+        return false;
+    }
+    return true;
+}
+
+void app_free(WdApp *app) {
+    g_free(app->id);
+    g_free(app->name);
+    g_free(app->generic);
+    g_free(app->icon);
+    g_free(app->exec);
+    g_free(app->path);
+    g_free(app->wm_class);
+    memset(app, 0, sizeof(*app));
+}
+
+bool app_launch(const WdApp *app) {
+    if (!app->exec) return false;
+
+    char cmd[4096];
+    unescape_exec(app->exec, cmd, sizeof(cmd));
+
+    char *wdir = NULL;
+    GError *err = NULL;
+    bool ok = g_spawn_command_line_async(cmd, &err);
+    if (!ok) {
+        g_printerr("waydock: failed to launch %s: %s\n", app->name,
+                   err ? err->message : "unknown");
+        g_clear_error(&err);
+    }
+    g_free(wdir);
+    return ok;
+}
+
+const char *app_icon_name(const WdApp *app) {
+    return app->icon ? app->icon : app->id;
+}
