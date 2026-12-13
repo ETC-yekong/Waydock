@@ -11,6 +11,10 @@
 #include "toplevel.h"
 #include "wayland.h"
 
+#ifndef WAYDOCK_VERSION
+#define WAYDOCK_VERSION "unknown"
+#endif
+
 /* Set by signal handlers to request graceful shutdown. */
 static volatile sig_atomic_t g_running = 1;
 
@@ -124,19 +128,21 @@ static void on_toplevel_change(void *data) {
 /* ---------------- main ---------------- */
 
 static void print_usage(const char *prog) {
-    printf("waydock - a minimal Wayland dock\n");
-    printf("usage: %s [-c CONFIG] [-h]\n", prog);
+    printf("waydock %s - a minimal Wayland dock\n", WAYDOCK_VERSION);
+    printf("usage: %s [-c CONFIG] [-h] [-v]\n", prog);
     printf("  -c CONFIG  path to config file (default: XDG config)\n");
     printf("  -h         show this help\n");
+    printf("  -v         show version\n");
 }
 
 int main(int argc, char **argv) {
     const char *config_path = NULL;
     int opt;
-    while ((opt = getopt(argc, argv, "c:h")) != -1) {
+    while ((opt = getopt(argc, argv, "c:hv")) != -1) {
         switch (opt) {
         case 'c': config_path = optarg; break;
         case 'h': print_usage(argv[0]); return 0;
+        case 'v': printf("waydock %s\n", WAYDOCK_VERSION); return 0;
         default: print_usage(argv[0]); return 1;
         }
     }

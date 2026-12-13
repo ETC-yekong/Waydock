@@ -1,5 +1,7 @@
 # Waydock
 
+**当前版本：0.0.1 (dev)**
+
 Waydock 是一个**原生 Wayland 停靠栏（Dock）**，轻量、简洁、可自定义。
 
 它使用 C 编写，通过 `wlr-layer-shell` 协议停靠在屏幕边缘，用 Cairo 做软件渲染（shm），无需 GPU 加速即可工作。参考了 [waybar](https://github.com/Alexays/Waybar) 的架构思路，但 waydock 专注于做 Dock（应用启动器 + 任务栏），而不是状态栏。
