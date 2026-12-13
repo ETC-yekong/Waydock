@@ -75,6 +75,10 @@ bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
         ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-menu");
     zwlr_layer_surface_v1_add_listener(m->layer_surface, &menu_layer_listener, m);
     zwlr_layer_surface_v1_set_exclusive_zone(m->layer_surface, -1);
+    /* Mark as an interactive popup so compositors stack it above regular
+     * windows; ON_DEMAND does not steal keyboard focus (mouse-only menu). */
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        m->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND);
     /* Hidden initially: zero size, not mapped. */
     zwlr_layer_surface_v1_set_size(m->layer_surface, 1, 1);
     zwlr_layer_surface_v1_set_anchor(m->layer_surface,
@@ -183,6 +187,7 @@ void menu_hide(WdMenu *m) {
     m->visible = false;
     m->has_pointer = false;
     m->hover_index = -1;
+    m->window_count = 0; /* stale pointers must not be drawn by a late render */
 
     /* Fully unmap the surface: detach the buffer (NULL buffer means "no
      * content"), reset anchor/margin to the hidden defaults, and commit.
@@ -344,8 +349,13 @@ bool menu_handle_click(WdMenu *m, int x, int y, uint32_t button) {
         double ry = MENU_PAD + i * MENU_ROW_H;
         if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {
             WdToplevel *t = m->windows[i];
-            if (t && t->handle) toplevel_activate(t);
+            /* Hide the popup FIRST: activating the window makes the
+             * compositor raise/focus it, and if the popup were still mapped
+             * at that moment it could be drawn behind the newly-focused
+             * window (appearing "behind other apps"). Detach + commit here
+             * removes it before the window is raised. */
             menu_hide(m);
+            if (t && t->handle) toplevel_activate(t);
             return true;
         }
     }
