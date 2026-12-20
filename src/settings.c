@@ -759,6 +759,7 @@ static int edit_insert(WdSettings *s, const char *ch, size_t nchars,
     if (nchars != 1) return 0;
     /* Only accept 0-9 into the box. */
     if (nbytes == 1 && (ch[0] < '0' || ch[0] > '9')) return 0;
+    if (len >= SETTINGS_EDIT_MAX) return 0;      /* box length cap */
     if (len + (int)nbytes >= (int)sizeof(s->edit_buf)) return 0;
     memmove(s->edit_buf + cur + nbytes, s->edit_buf + cur,
             (size_t)(len - cur) + 1);
