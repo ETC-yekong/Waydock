@@ -63,6 +63,18 @@ typedef struct WdSettings {
 
     WdSettingWidget widgets[WD_SK_COUNT];
 
+    /* Slider numeric-entry state: edit_kind is the slider widget whose value
+     * is being typed into (WD_SK_COUNT = not editing), edit_buf holds the
+     * ASCII digits, edit_cursor is the insertion point in bytes. */
+    int edit_kind;
+    char edit_buf[16];
+    int edit_cursor;
+
+    /* Double-press detection (to enter numeric entry on a slider). */
+    uint64_t last_press_time_ms;
+    int last_press_x, last_press_y;
+    int last_press_widget;
+
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);
     void *on_change_userdata;
@@ -91,5 +103,9 @@ void settings_handle_motion(WdSettings *s, int x, int y);
 /* Returns true if the click was consumed. button/state from wl_pointer. */
 bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                            uint32_t state);
+
+/* Keyboard events (linux keycode, pressed, serial). */
+void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
+                         uint32_t serial);
 
 #endif

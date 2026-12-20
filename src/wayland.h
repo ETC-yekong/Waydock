@@ -12,9 +12,12 @@ struct zwlr_layer_surface_v1;
 struct zwlr_foreign_toplevel_manager_v1;
 struct wl_seat;
 struct wl_pointer;
+struct wl_keyboard;
 struct wl_output;
 struct zxdg_output_manager_v1;
 struct zxdg_output_v1;
+struct xkb_context;
+struct xkb_state;
 
 /* A single output (monitor) and its geometry. */
 typedef struct {
@@ -47,6 +50,22 @@ typedef struct {
     WdOutput *focused;        /* output under the pointer, else outputs[0] */
 
     struct wl_pointer *pointer;
+
+    /* Keyboard (used by the settings dialog for typing slider values).
+     * xkb_state is built from the keymap the compositor sends; keyboard_serial
+     * latches to the value in the last keymap/key/serial event, all delivered
+     * in order from the single wl_keyboard listener. */
+    struct wl_keyboard *keyboard;
+    struct xkb_context *xkb_ctx;
+    struct xkb_state *xkb_state;
+
+    /* Optional keyboard-event sink (used by the settings dialog). Called
+     * with the linux keycode for the key, whether it is pressed, and the
+     * serial from the key event. NULL = ignore keyboard. */
+    void (*key_sink)(void *data, uint32_t keycode, bool pressed,
+                     uint32_t serial);
+    void *key_sink_data;
+    bool needs_keyboard_roundtrip;
 
     /* foreign-toplevel manager global name (bound lazily to avoid losing
      * initial events during init roundtrips). */

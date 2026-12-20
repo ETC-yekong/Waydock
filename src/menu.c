@@ -8,6 +8,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include "text.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define MENU_ROW_H   34
@@ -163,14 +164,10 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
     /* Size: widest label. */
     cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     cairo_t *cr = cairo_create(tmp);
-    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, 13.0);
+    text_set_font(cr, 13.0, 0);
     int maxw = 120;
     for (int i = 0; i < count; i++) {
-        cairo_text_extents_t te;
-        cairo_text_extents(cr, items[i].label, &te);
-        int w = (int)te.width + MENU_PAD * 2 + 20;
+        int w = (int)text_width(13.0, items[i].label) + MENU_PAD * 2 + 20;
         if (w > maxw) maxw = w;
     }
     cairo_destroy(cr);
@@ -238,16 +235,12 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
 static int menu_measure_width(WdMenu *m) {
     cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
     cairo_t *cr = cairo_create(tmp);
-    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, 13.0);
+    text_set_font(cr, 13.0, 0);
     int maxw = 120;
     for (int i = 0; i < m->window_count; i++) {
         const char *title = m->windows[i]->title;
         if (!title) title = "(untitled)";
-        cairo_text_extents_t te;
-        cairo_text_extents(cr, title, &te);
-        int w = (int)te.width + MENU_PAD * 2 + 24;
+        int w = (int)text_width(13.0, title) + MENU_PAD * 2 + 24;
         if (w > maxw) maxw = w;
     }
     cairo_destroy(cr);
@@ -379,9 +372,7 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
 
-    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, 13.0);
+    text_set_font(cr, 13.0, 0);
 
     /* Context menu entries (right-click) take over the list. */
     if (m->ctx_count > 0) {
@@ -396,8 +387,8 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
                                   m->ctx_items[i].enabled ? 0.92 : 0.45,
                                   m->ctx_items[i].enabled ? 0.92 : 0.45,
                                   m->ctx_items[i].enabled ? 0.95 : 0.5, 1.0);
-            cairo_move_to(cr, MENU_PAD + 10, y + MENU_ROW_H / 2.0 + 5);
-            cairo_show_text(cr, m->ctx_items[i].label);
+            text_draw(cr, MENU_PAD + 10, y + MENU_ROW_H / 2.0 + 5,
+                      m->ctx_items[i].label);
         }
         return;
     }
@@ -415,11 +406,12 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
         /* active-window marker */
         if (t->activated) {
             cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+            cairo_new_sub_path(cr); /* no stray line from a stale point */
             cairo_arc(cr, 12, y + MENU_ROW_H / 2.0, 3.5, 0, 2 * M_PI);
             cairo_fill(cr);
         }
 
-        const char *title = t->title ? t->title : "(untitled)";
+        const char *title = t->title ? t->title : "(未命名)";
         /* truncate to fit using extents */
         cairo_text_extents_t te;
         cairo_text_extents(cr, title, &te);
@@ -436,8 +428,7 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
             }
         }
         cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-        cairo_move_to(cr, 24, y + MENU_ROW_H / 2.0 + 5);
-        cairo_show_text(cr, disp);
+        text_draw(cr, 24, y + MENU_ROW_H / 2.0 + 5, disp);
     }
 }
 

@@ -7,10 +7,13 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <cairo/cairo.h>
+#include <xkbcommon/xkbcommon.h>
 
+#include "text.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define SETTINGS_W     320
@@ -21,6 +24,9 @@
 #define SETTINGS_MIN_W 280
 #define SETTINGS_MAX_W 420
 #define SETTINGS_BTN_H 32
+
+/* Max characters in the numeric entry box. */
+#define SETTINGS_EDIT_MAX 6
 
 /* Forward declarations (layer configure callback re-renders). */
 static void settings_render(WdSettings *s);
@@ -89,8 +95,10 @@ static bool settings_create_surface(WdSettings *s) {
     zwlr_layer_surface_v1_add_listener(s->layer_surface,
                                        &settings_layer_listener, s);
     zwlr_layer_surface_v1_set_exclusive_zone(s->layer_surface, -1);
+    /* Exclusive keyboard focus: while the settings dialog is open it owns
+     * the keyboard so the numeric entry boxes can receive typed digits. */
     zwlr_layer_surface_v1_set_keyboard_interactivity(
-        s->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        s->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
     return true;
 }
 
@@ -267,16 +275,17 @@ static void draw_radio(cairo_t *cr, int x, int y, int w, int h,
     }
     double cx = x + 14, cy = y + h / 2.0;
     cairo_set_source_rgba(cr, 0.65, 0.65, 0.7, 1.0);
+    cairo_new_sub_path(cr); /* no stray line from a stale current point */
     cairo_arc(cr, cx, cy, 7, 0, 2 * M_PI);
     cairo_stroke(cr);
     if (selected) {
         cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx, cy, 4, 0, 2 * M_PI);
         cairo_fill(cr);
     }
     cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    cairo_move_to(cr, x + 30, y + h / 2.0 + 4);
-    cairo_show_text(cr, label);
+    text_draw(cr, x + 30, y + h / 2.0 + 4, label);
 }
 
 static void draw_check(cairo_t *cr, int x, int y, int w, int h,
@@ -300,20 +309,50 @@ static void draw_check(cairo_t *cr, int x, int y, int w, int h,
         cairo_stroke(cr);
     }
     cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    cairo_move_to(cr, bx + 28, y + h / 2.0 + 4);
-    cairo_show_text(cr, label);
+    text_draw(cr, bx + 28, y + h / 2.0 + 4, label);
 }
 
 static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
-                        int lo, int hi, const char *label, bool drag) {
-    cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    cairo_move_to(cr, x, y + 6);
-    cairo_show_text(cr, label);
+                        int lo, int hi, const char *label, bool drag,
+                        bool editing, const char *edit_buf, int edit_cursor) {
     char buf[32];
-    snprintf(buf, sizeof(buf), "%d", value);
+    cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
+    text_draw(cr, x, y + 6, label);
+
+    /* Numeric value: show the typed buffer while editing, else the value. */
+    const char *shown = buf;
+    if (editing) shown = edit_buf;
+    else snprintf(buf, sizeof(buf), "%d", value);
+
+    double vw = text_width(13.0, shown);
+    double box_w = fmax(30.0, vw + 12);
+    double box_x = x + w - 8 - box_w;
+
     cairo_set_source_rgba(cr, 0.6, 0.6, 0.65, 1.0);
-    cairo_move_to(cr, x + w - 40, y + 6);
-    cairo_show_text(cr, buf);
+    cairo_rectangle(cr, box_x, y, box_w, 18);
+    cairo_stroke(cr); /* entry box border (also drawn when not editing) */
+
+    if (editing) {
+        /* Highlight inside the box. */
+        cairo_set_source_rgba(cr, 0.2, 0.25, 0.35, 0.5);
+        cairo_rectangle(cr, box_x + 1, y + 1, box_w - 2, 16);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
+        text_draw(cr, box_x + 6, y + 14, shown);
+        /* Cursor bar after the insertion point. */
+        char pr[16];
+        int n = edit_cursor < (int)sizeof(pr) - 1 ? edit_cursor
+                                                  : (int)sizeof(pr) - 1;
+        memcpy(pr, shown, (size_t)n);
+        pr[n] = '\0';
+        double cur_x = box_x + 6 + text_width(13.0, pr) + 1;
+        cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+        cairo_rectangle(cr, cur_x, y + 3, 1.5, 12);
+        cairo_fill(cr);
+    } else {
+        cairo_set_source_rgba(cr, 0.6, 0.6, 0.65, 1.0);
+        text_draw(cr, box_x + 6, y + 14, shown);
+    }
 
     double ty = y + h - 8;
     double range = (hi - lo) > 0 ? (hi - lo) : 1;
@@ -327,17 +366,13 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     double kx = x + w * frac;
     cairo_set_source_rgba(cr, drag ? 0.8 : 0.95, drag ? 0.88 : 0.95,
                           drag ? 1.0 : 0.98, 1.0);
+    cairo_new_sub_path(cr); /* no stray line from a stale current point */
     cairo_arc(cr, kx, ty, 7, 0, 2 * M_PI);
     cairo_fill(cr);
 }
 
 static void draw_button(cairo_t *cr, int x, int y, int w, int h,
                         const char *label, bool hover, bool accent) {
-    if (hover) {
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
-        cairo_rectangle(cr, x, y, w, h);
-        cairo_fill(cr);
-    }
     if (accent) {
         cairo_set_source_rgba(cr, 0.4, 0.55, 0.78, 1.0);
         cairo_rectangle(cr, x, y, w, h);
@@ -347,12 +382,15 @@ static void draw_button(cairo_t *cr, int x, int y, int w, int h,
         cairo_rectangle(cr, x, y, w, h);
         cairo_fill(cr);
     }
+    if (hover) {
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
+        cairo_rectangle(cr, x, y, w, h);
+        cairo_fill(cr);
+    }
     cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
-    cairo_move_to(cr, x + w / 2.0 - 14, y + h / 2.0 + 5);
-    cairo_show_text(cr, label);
+    double tw = text_width(13.0, label);
+    text_draw(cr, x + (w - tw) / 2.0, y + h / 2.0 + 5, label);
 }
-
-static void draw_section(cairo_t *cr, int x, int y, const char *label);
 
 static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
     /* transparent background */
@@ -376,63 +414,60 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
-    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
-                           CAIRO_FONT_WEIGHT_NORMAL);
-    cairo_set_font_size(cr, 13.0);
+    text_set_font(cr, 13.0, 0);
 
     /* Title. */
     cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
-    cairo_move_to(cr, SETTINGS_PAD, SETTINGS_PAD + 22);
-    cairo_show_text(cr, "Waydock settings");
+    text_draw(cr, SETTINGS_PAD, SETTINGS_PAD + 22, "Waydock 设置");
 
     /* Recompute widget layout (needed for hit-testing & widget rects). */
     settings_layout(s, w);
 
-    int y = SETTINGS_PAD + SETTINGS_TITLE_H;
-
-    const char *pos_labels[4] = { "Bottom", "Top", "Left", "Right" };
-    draw_section(cr, SETTINGS_PAD, y, "Position");
-    y += SETTINGS_SECTION_H;
+    /* Every widget is drawn at the rectangle computed by settings_layout,
+     * so the paint pass can never drift from the layout pass. */
+    const char *pos_labels[4] = { "底部", "顶部", "左侧", "右侧" };
+    const WdSettingWidget *sec;
+    sec = &s->widgets[WD_SK_POS_BOTTOM];
+    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "位置");
     for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[WD_SK_POS_BOTTOM + i];
         draw_radio(cr, wd->x, wd->y, wd->w, wd->h, pos_labels[i],
                    s->cfg->position == (WdPosition)i,
                    s->hover == WD_SK_POS_BOTTOM + i);
     }
-    y += SETTINGS_ROW_H;
 
-    const char *align_labels[3] = { "Center", "Start", "End" };
-    draw_section(cr, SETTINGS_PAD, y, "Alignment");
-    y += SETTINGS_SECTION_H;
+    const char *align_labels[3] = { "居中", "起始", "末尾" };
+    sec = &s->widgets[WD_SK_ALIGN_CENTER];
+    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "对齐");
     for (int i = 0; i < 3; i++) {
         const WdSettingWidget *wd = &s->widgets[WD_SK_ALIGN_CENTER + i];
         draw_radio(cr, wd->x, wd->y, wd->w, wd->h, align_labels[i],
                    s->cfg->alignment == (WdAlignment)i,
                    s->hover == WD_SK_ALIGN_CENTER + i);
     }
-    y += SETTINGS_ROW_H;
 
-    const char *slider_labels[4] = { "Thickness", "Icon size",
-                                     "Margin", "Padding" };
+    const char *slider_labels[4] = { "厚度", "图标大小",
+                                     "外边距", "内边距" };
     const int sliders[4] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
                              WD_SK_SLIDER_MARGIN, WD_SK_SLIDER_PADDING };
-    draw_section(cr, SETTINGS_PAD, y, "Size");
-    y += SETTINGS_SECTION_H;
+    sec = &s->widgets[sliders[0]];
+    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "尺寸");
     for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[sliders[i]];
         draw_slider(cr, wd->x, wd->y, wd->w, wd->h,
                     slider_get(s->cfg, sliders[i]),
                     slider_min(sliders[i]), slider_max(sliders[i]),
-                    slider_labels[i], s->drag == sliders[i]);
-        y += SETTINGS_ROW_H;
+                    slider_labels[i], s->drag == sliders[i],
+                    s->edit_kind == sliders[i],
+                    s->edit_buf, s->edit_cursor);
     }
 
-    const char *toggle_labels[4] = { "Show pinned apps", "Show running apps",
-                                     "Window count badge", "Click to activate" };
+    const char *toggle_labels[4] = { "显示固定应用", "显示运行中的应用",
+                                     "窗口数量角标", "点击激活窗口" };
     const int toggles[4] = { WD_SK_TOGGLE_PINNED, WD_SK_TOGGLE_RUNNING,
                              WD_SK_TOGGLE_COUNT, WD_SK_TOGGLE_CLICK };
-    draw_section(cr, SETTINGS_PAD, y, "Behavior");
-    y += SETTINGS_SECTION_H;
+    sec = &s->widgets[toggles[0]];
+    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "行为");
     for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[toggles[i]];
         bool checked = false;
@@ -445,22 +480,14 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
         }
         draw_check(cr, wd->x, wd->y, wd->w, wd->h, toggle_labels[i],
                    checked, s->hover == toggles[i]);
-        y += SETTINGS_ROW_H;
     }
 
-    y += SETTINGS_PAD;
     const WdSettingWidget *apply = &s->widgets[WD_SK_BTN_APPLY];
     const WdSettingWidget *close = &s->widgets[WD_SK_BTN_CLOSE];
-    draw_button(cr, apply->x, apply->y, apply->w, apply->h, "Apply",
+    draw_button(cr, apply->x, apply->y, apply->w, apply->h, "应用",
                 s->hover == WD_SK_BTN_APPLY, true);
-    draw_button(cr, close->x, close->y, close->w, close->h, "Close",
+    draw_button(cr, close->x, close->y, close->w, close->h, "关闭",
                 s->hover == WD_SK_BTN_CLOSE, false);
-}
-
-static void draw_section(cairo_t *cr, int x, int y, const char *label) {
-    cairo_set_source_rgba(cr, 0.6, 0.6, 0.68, 1.0);
-    cairo_move_to(cr, x, y + 16);
-    cairo_show_text(cr, label);
 }
 
 void settings_render(WdSettings *s) {
@@ -543,6 +570,11 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->height = h;
     s->hover = -1;
     s->drag = -1;
+    s->edit_kind = WD_SK_COUNT;
+    s->edit_cursor = 0;
+    s->edit_buf[0] = '\0';
+    s->last_press_time_ms = 0;
+    s->last_press_widget = -1;
 
     settings_place(s);
     zwlr_layer_surface_v1_set_size(s->layer_surface, (uint32_t)w, (uint32_t)h);
@@ -556,6 +588,11 @@ void settings_close(WdSettings *s) {
     s->has_pointer = false;
     s->hover = -1;
     s->drag = -1;
+    s->edit_kind = WD_SK_COUNT;
+    s->edit_cursor = 0;
+    s->edit_buf[0] = '\0';
+    s->last_press_time_ms = 0;
+    s->last_press_widget = -1;
     settings_teardown_surface(s);
 }
 
@@ -590,22 +627,26 @@ void settings_handle_leave(WdSettings *s) {
 void settings_handle_motion(WdSettings *s, int x, int y) {
     s->pointer_x = x;
     s->pointer_y = y;
-    int wd = settings_widget_at(s, x, y);
-    if (s->drag >= 0 && wd == s->drag) {
-        /* Update slider from pointer x. */
-        const WdSettingWidget *sl = &s->widgets[wd];
-        int lo = slider_min((WdSettingWidgetKind)wd);
-        int hi = slider_max((WdSettingWidgetKind)wd);
-        double frac = (double)(x - sl->x) / (sl->w > 0 ? sl->w : 1);
-        if (frac < 0) frac = 0;
-        if (frac > 1) frac = 1;
-        int v = lo + (int)(frac * (hi - lo) + 0.5);
-        slider_set(s->cfg, (WdSettingWidgetKind)wd, v);
-        if (s->on_change) s->on_change(s->on_change_userdata, false);
-        settings_render(s);
-        return;
+
+    /* Dragging a slider: update its value from the pointer x. This is
+     * disabled while a numeric entry is active (both would fight). */
+    if (s->edit_kind == WD_SK_COUNT && s->drag >= 0) {
+        int wd = settings_widget_at(s, x, y);
+        if (wd == s->drag) {
+            const WdSettingWidget *sl = &s->widgets[wd];
+            int lo = slider_min((WdSettingWidgetKind)wd);
+            int hi = slider_max((WdSettingWidgetKind)wd);
+            double frac = (double)(x - sl->x) / (sl->w > 0 ? sl->w : 1);
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+            int v = lo + (int)(frac * (hi - lo) + 0.5);
+            slider_set(s->cfg, (WdSettingWidgetKind)wd, v);
+            if (s->on_change) s->on_change(s->on_change_userdata, false);
+            settings_render(s);
+        }
+        return; /* dragging elsewhere: also ignore hover */
     }
-    if (s->drag >= 0) return; /* dragging elsewhere: ignore hover */
+    int wd = settings_widget_at(s, x, y);
     if (wd != s->hover) { s->hover = wd; settings_render(s); }
 }
 
@@ -621,42 +662,75 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         switch ((WdSettingWidgetKind)wd) {
         case WD_SK_POS_BOTTOM: case WD_SK_POS_TOP:
         case WD_SK_POS_LEFT:   case WD_SK_POS_RIGHT:
+            s->edit_kind = WD_SK_COUNT; /* pressing outside the edit box leaves */
             s->cfg->position = (WdPosition)(wd - WD_SK_POS_BOTTOM);
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_ALIGN_CENTER: case WD_SK_ALIGN_START:
         case WD_SK_ALIGN_END:
+            s->edit_kind = WD_SK_COUNT;
             s->cfg->alignment = (WdAlignment)(wd - WD_SK_ALIGN_CENTER);
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_SLIDER_THICKNESS: case WD_SK_SLIDER_ICON:
-        case WD_SK_SLIDER_MARGIN:    case WD_SK_SLIDER_PADDING:
-            s->drag = wd;
-            settings_handle_motion(s, x, y);
+        case WD_SK_SLIDER_MARGIN:    case WD_SK_SLIDER_PADDING: {
+            /* Double-press on the same slider region enters the numeric
+             * entry box (exact value); single press starts dragging. */
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            uint64_t now_ms = (uint64_t)now.tv_sec * 1000u
+                              + (uint64_t)now.tv_nsec / 1000000u;
+            bool dbl = (wd == s->last_press_widget &&
+                        now_ms - s->last_press_time_ms < 500 &&
+                        abs(x - s->last_press_x) < 8 &&
+                        abs(y - s->last_press_y) < 8);
+            s->last_press_time_ms = now_ms;
+            s->last_press_x = x;
+            s->last_press_y = y;
+            s->last_press_widget = wd;
+
+            if (dbl) {
+                s->edit_kind = wd;
+                s->edit_cursor = snprintf(s->edit_buf,
+                                          sizeof(s->edit_buf), "%d",
+                                          slider_get(s->cfg,
+                                                     (WdSettingWidgetKind)wd));
+                settings_render(s);
+            } else {
+                s->edit_kind = WD_SK_COUNT; /* typing elsewhere */
+                s->drag = wd;
+                settings_handle_motion(s, x, y);
+            }
             break;
+        }
         case WD_SK_TOGGLE_PINNED:
+            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_pinned = !s->cfg->show_pinned;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_RUNNING:
+            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_running = !s->cfg->show_running;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_COUNT:
+            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_window_count = !s->cfg->show_window_count;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_CLICK:
+            s->edit_kind = WD_SK_COUNT;
             s->cfg->click_activate = !s->cfg->click_activate;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_BTN_APPLY:
+            s->edit_kind = WD_SK_COUNT;
             if (s->on_change) s->on_change(s->on_change_userdata, true);
             break;
         case WD_SK_BTN_CLOSE:
@@ -673,4 +747,139 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         }
     }
     return true;
+}
+
+/* Insert one UTF-8 character at the edit cursor. Returns the number of bytes
+ * consumed from `ch` (0 if rejected: box full or non-ASCII-digit). */
+static int edit_insert(WdSettings *s, const char *ch, size_t nchars,
+                       size_t nbytes) {
+    int cur = s->edit_cursor;
+    int len = (int)strlen(s->edit_buf);
+    if (cur < 0 || cur > len) cur = len;
+    if (nchars != 1) return 0;
+    /* Only accept 0-9 into the box. */
+    if (nbytes == 1 && (ch[0] < '0' || ch[0] > '9')) return 0;
+    if (len + (int)nbytes >= (int)sizeof(s->edit_buf)) return 0;
+    memmove(s->edit_buf + cur + nbytes, s->edit_buf + cur,
+            (size_t)(len - cur) + 1);
+    memcpy(s->edit_buf + cur, ch, nbytes);
+    s->edit_cursor = cur + (int)nbytes;
+    return (int)nbytes;
+}
+
+static void edit_backspace(WdSettings *s) {
+    int len = (int)strlen(s->edit_buf);
+    if (s->edit_cursor <= 0) return;
+    /* Delete the UTF-8 sequence before the cursor. */
+    int start = s->edit_cursor - 1;
+    while (start > 0 && ((unsigned char)s->edit_buf[start] & 0xC0) == 0x80)
+        start--;
+    memmove(s->edit_buf + start, s->edit_buf + s->edit_cursor,
+            (size_t)(len - s->edit_cursor) + 1);
+    s->edit_cursor = start;
+}
+
+static void edit_delete(WdSettings *s) {
+    int len = (int)strlen(s->edit_buf);
+    if (s->edit_cursor >= len) return;
+    int nxt = s->edit_cursor + 1;
+    while (nxt < len && ((unsigned char)s->edit_buf[nxt] & 0xC0) == 0x80)
+        nxt++;
+    memmove(s->edit_buf + s->edit_cursor, s->edit_buf + nxt,
+            (size_t)(len - nxt) + 1);
+}
+
+/* Commit the edited value into the config. */
+static void edit_commit(WdSettings *s) {
+    int v = atoi(s->edit_buf);
+    int lo = slider_min((WdSettingWidgetKind)s->edit_kind);
+    int hi = slider_max((WdSettingWidgetKind)s->edit_kind);
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    slider_set(s->cfg, (WdSettingWidgetKind)s->edit_kind, v);
+    s->edit_kind = WD_SK_COUNT;
+    s->edit_cursor = 0;
+    s->edit_buf[0] = '\0';
+    if (s->on_change) s->on_change(s->on_change_userdata, false);
+    settings_render(s);
+}
+
+/* Keyboard input for the numeric entry box. The key code arrives from the
+ * Wayland keyboard listener as an xkb keycode (evdev code + 8); xkb turns
+ * it into a keysym/UTF-8 character. */
+void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
+                         uint32_t serial) {
+    (void)serial;
+    if (!s->visible || s->edit_kind == WD_SK_COUNT) return;
+    if (!pressed) return;
+
+    struct xkb_state *st = s->wl->xkb_state;
+    if (!st) return;
+
+    xkb_keycode_t kc = (xkb_keycode_t)keycode;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(st, kc);
+    if (sym == XKB_KEY_NoSymbol) return;
+
+    /* Special keys. */
+    switch (sym) {
+    case XKB_KEY_Return:
+    case XKB_KEY_KP_Enter:
+        edit_commit(s);
+        return;
+    case XKB_KEY_Escape:
+        s->edit_kind = WD_SK_COUNT;
+        s->edit_buf[0] = '\0';
+        s->edit_cursor = 0;
+        settings_render(s);
+        return;
+    case XKB_KEY_BackSpace:
+        edit_backspace(s);
+        settings_render(s);
+        return;
+    case XKB_KEY_Delete:
+        edit_delete(s);
+        settings_render(s);
+        return;
+    case XKB_KEY_Left:
+        if (s->edit_cursor > 0) {
+            /* move one UTF-8 sequence left */
+            s->edit_cursor--;
+            while (s->edit_cursor > 0 &&
+                   ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) == 0x80)
+                s->edit_cursor--;
+            settings_render(s);
+        }
+        return;
+    case XKB_KEY_Right:
+        if (s->edit_cursor < (int)strlen(s->edit_buf)) {
+            s->edit_cursor++;
+            while (s->edit_cursor < (int)strlen(s->edit_buf) &&
+                   ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) == 0x80)
+                s->edit_cursor++;
+            settings_render(s);
+        }
+        return;
+    case XKB_KEY_Home:
+        s->edit_cursor = 0;
+        settings_render(s);
+        return;
+    case XKB_KEY_End:
+        s->edit_cursor = (int)strlen(s->edit_buf);
+        settings_render(s);
+        return;
+    default:
+        break;
+    }
+
+    /* Printable character (digits only allowed by edit_insert). */
+    char utf8[8];
+    int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
+    if (nb > 0) {
+        /* Convert to a UTF-8 codepoint count (all digits are 1 byte, so the
+         * accepted cases are ASCII digits; keep the param for clarity). */
+        size_t nchars = 0;
+        for (int i = 0; i < nb; i++)
+            if (((unsigned char)utf8[i] & 0xC0) != 0x80) nchars++;
+        if (edit_insert(s, utf8, nchars, (size_t)nb)) settings_render(s);
+    }
 }

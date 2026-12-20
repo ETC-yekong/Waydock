@@ -181,6 +181,13 @@ static void on_signal(int sig) {
     g_running = 0;
 }
 
+/* Adapter: the Wayland keyboard sink delivers a generic pointer; the only
+ * consumer is the settings dialog. */
+static void key_sink_adapter(void *data, uint32_t keycode, bool pressed,
+                             uint32_t serial) {
+    settings_handle_key(data, keycode, pressed, serial);
+}
+
 /* ---------------- pointer handling ---------------- */
 
 /* Which surface currently has pointer focus: 0=none, 1=dock, 2=menu,
@@ -461,6 +468,11 @@ int main(int argc, char **argv) {
     if (settings_ok) {
         settings_set_on_change(&settings, on_settings_change, NULL);
         g_settings = &settings;
+        /* Route keyboard events from the wl_keyboard listener to the
+         * settings dialog (numeric entry boxes). The compositor gives this
+         * layer surface exclusive keyboard focus while it is open. */
+        wl.key_sink = key_sink_adapter;
+        wl.key_sink_data = &settings;
     }
 
     toplevel_set_change_cb(&toplevels, on_toplevel_change, NULL);

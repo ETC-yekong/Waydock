@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <xkbcommon/xkbcommon.h>
 
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
@@ -69,11 +73,99 @@ static const struct wl_registry_listener registry_listener = {
 
 /* ---------------- seat ---------------- */
 
+/* Keyboard events: the settings dialog needs key text input for its entry
+ * boxes. The compositor always delivers keymap before key events, so xkb
+ * is ready by the time we receive a key. */
+static void keyboard_keymap(void *data, struct wl_keyboard *kb,
+                            uint32_t format, int fd, uint32_t size) {
+    WaylandState *wl = data;
+    (void)kb;
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || fd < 0) {
+        close(fd);
+        return;
+    }
+    char *map = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) return;
+
+    if (!wl->xkb_ctx) wl->xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if (wl->xkb_state) {
+        xkb_state_unref(wl->xkb_state);
+        wl->xkb_state = NULL;
+    }
+    struct xkb_keymap *km = wl->xkb_ctx
+        ? xkb_keymap_new_from_string(wl->xkb_ctx, map, XKB_KEYMAP_FORMAT_TEXT_V1,
+                                     XKB_KEYMAP_COMPILE_NO_FLAGS)
+        : NULL;
+    if (km) {
+        wl->xkb_state = xkb_state_new(km);
+        xkb_keymap_unref(km);
+    }
+    munmap(map, size);
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *kb, uint32_t serial,
+                           struct wl_surface *surface, struct wl_array *keys) {
+    (void)data; (void)kb; (void)serial; (void)surface; (void)keys;
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *kb, uint32_t serial,
+                           struct wl_surface *surface) {
+    (void)data; (void)kb; (void)serial; (void)surface;
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *kb, uint32_t serial,
+                         uint32_t time, uint32_t key, uint32_t state) {
+    WaylandState *wl = data;
+    (void)kb; (void)time;
+    /* Hand the key to the settings dialog (the only keyboard consumer). */
+    if (wl->key_sink) {
+        wl->key_sink(wl->key_sink_data, key + 8, /* offset to linux keycode */
+                     state == WL_KEYBOARD_KEY_STATE_PRESSED, serial);
+    }
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *kb,
+                               uint32_t serial, uint32_t mods_depressed,
+                               uint32_t mods_latched, uint32_t mods_locked,
+                               uint32_t group) {
+    WaylandState *wl = data;
+    (void)kb; (void)serial;
+    if (wl->xkb_state) {
+        xkb_state_update_mask(wl->xkb_state, mods_depressed, mods_latched,
+                              mods_locked, 0, 0, group);
+    }
+}
+
+static void keyboard_repeat_info(void *data, struct wl_keyboard *kb,
+                                 int32_t rate, int32_t delay) {
+    (void)data; (void)kb; (void)rate; (void)delay;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap,
+    .enter = keyboard_enter,
+    .leave = keyboard_leave,
+    .key = keyboard_key,
+    .modifiers = keyboard_modifiers,
+    .repeat_info = keyboard_repeat_info,
+};
+
 static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps) {
     WaylandState *wl = data;
     if (caps & WL_SEAT_CAPABILITY_POINTER) {
         if (!wl->pointer) {
             wl->pointer = wl_seat_get_pointer(seat);
+        }
+    }
+    if (caps & WL_SEAT_CAPABILITY_KEYBOARD) {
+        if (!wl->keyboard) {
+            wl->keyboard = wl_seat_get_keyboard(seat);
+            if (wl->keyboard) {
+                wl_keyboard_add_listener(wl->keyboard, &keyboard_listener, wl);
+                /* Keymap arrives on the next roundtrip. */
+                wl->needs_keyboard_roundtrip = true;
+            }
         }
     }
 }
@@ -209,6 +301,10 @@ bool wayland_init(WaylandState *wl, const WaydockConfig *cfg) {
     if (wl->seat) {
         wl_seat_add_listener(wl->seat, &seat_listener, wl);
         wl_display_roundtrip(wl->display);
+        if (wl->needs_keyboard_roundtrip) {
+            wl_display_roundtrip(wl->display);
+            wl->needs_keyboard_roundtrip = false;
+        }
     }
 
     /* Bind every wl_output lazily (after the registry roundtrip) so each
@@ -284,6 +380,9 @@ void wayland_destroy(WaylandState *wl) {
     wl->focused = NULL;
 
     if (wl->xdg_output_manager) zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
+    if (wl->xkb_state) xkb_state_unref(wl->xkb_state);
+    if (wl->xkb_ctx) xkb_context_unref(wl->xkb_ctx);
+    if (wl->keyboard) wl_keyboard_destroy(wl->keyboard);
     if (wl->pointer) wl_pointer_destroy(wl->pointer);
     if (wl->seat) wl_seat_destroy(wl->seat);
     if (wl->toplevel_manager)

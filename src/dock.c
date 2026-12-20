@@ -453,6 +453,7 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
              * the layout stays stable. */
             cairo_save(cr);
             cairo_set_source_rgba(cr, 0.45, 0.5, 0.6, 0.9);
+            cairo_new_sub_path(cr);
             cairo_arc(cr, it->x + it->w / 2.0, it->y + it->h / 2.0,
                       it->w / 2.0 - 4, 0, 2 * M_PI);
             cairo_fill(cr);
@@ -492,6 +493,7 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
                 bx = it->x + badge_r;
                 by = it->y + it->h - badge_r;
             }
+            cairo_new_sub_path(cr);
             cairo_arc(cr, bx, by, badge_r, 0, 2 * M_PI);
             cairo_fill(cr);
 
@@ -620,13 +622,13 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     bool pinned = (it->source == WD_ITEM_PINNED);
 
     if (!it->running)
-        items[n++] = (WdCtxItem){"Launch", WD_CTX_LAUNCH, true};
+        items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
     else
-        items[n++] = (WdCtxItem){"Close all windows", WD_CTX_CLOSE_ALL, true};
-    items[n++] = pinned ? (WdCtxItem){"Unpin", WD_CTX_UNPIN, true}
-                        : (WdCtxItem){"Pin to dock", WD_CTX_PIN, true};
-    items[n++] = (WdCtxItem){"Settings", WD_CTX_SETTINGS, true};
-    items[n++] = (WdCtxItem){"Quit", WD_CTX_QUIT, true};
+        items[n++] = (WdCtxItem){"关闭全部窗口", WD_CTX_CLOSE_ALL, true};
+    items[n++] = pinned ? (WdCtxItem){"取消固定", WD_CTX_UNPIN, true}
+                        : (WdCtxItem){"固定到 Dock", WD_CTX_PIN, true};
+    items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
+    items[n++] = (WdCtxItem){"退出", WD_CTX_QUIT, true};
 
     /* Show on this dock's monitor. */
     if (dock->menu->output != dock->output)
