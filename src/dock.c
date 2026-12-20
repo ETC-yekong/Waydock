@@ -226,19 +226,15 @@ void dock_rebuild_items(Dock *dock) {
     dock_apply_size(dock);
 }
 
-/* Apply the current dock width/height to the layer surface. */
+/* Apply the current dock width/height to the layer surface. dock_layout has
+ * already stored the logical x/y size in dock->width/height (width = x-axis
+ * extent, height = y-axis extent), which is exactly what layer-shell expects
+ * regardless of the anchor, so no transposing here. */
 static void dock_apply_size(Dock *dock) {
     if (!dock->layer_surface) return;
-    WaydockConfig *cfg = dock->cfg;
-    int len = dock->width;
-    int thick = dock->height;
-    if (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP) {
-        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)len,
-                                       (uint32_t)thick);
-    } else {
-        zwlr_layer_surface_v1_set_size(dock->layer_surface, (uint32_t)thick,
-                                       (uint32_t)len);
-    }
+    zwlr_layer_surface_v1_set_size(dock->layer_surface,
+                                   (uint32_t)dock->width,
+                                   (uint32_t)dock->height);
 }
 
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
