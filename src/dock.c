@@ -527,8 +527,13 @@ void dock_render(Dock *dock) {
     int stride = pw * 4;
     size_t size = (size_t)stride * ph;
 
-    /* (Re)create the shm buffer when its size changes. */
-    if (!dock->buffer || dock->shm_size != size) {
+    /* (Re)create the shm buffer when its dimensions change. Comparing only
+     * shm_size is not enough: switching between horizontal and vertical
+     * layouts swaps width/height, which keeps the pixel count identical but
+     * changes the stride and row count. Reusing the old buffer then renders
+     * garbage (and keeps the old orientation). */
+    if (!dock->buffer || dock->shm_size != size ||
+        dock->buf_pw != pw || dock->buf_ph != ph) {
         if (dock->buffer) {
             wl_buffer_destroy(dock->buffer);
             dock->buffer = NULL;
@@ -558,6 +563,8 @@ void dock_render(Dock *dock) {
 
         dock->shm_data = data;
         dock->shm_size = size;
+        dock->buf_pw = pw;
+        dock->buf_ph = ph;
     }
 
     cairo_surface_t *surf = cairo_image_surface_create_for_data(

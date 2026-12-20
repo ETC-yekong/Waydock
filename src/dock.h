@@ -49,6 +49,7 @@ typedef struct {
     struct wl_buffer *buffer;
     void *shm_data;
     size_t shm_size;
+    int buf_pw, buf_ph;     /* physical size of the current wl_buffer */
 
     /* items */
     WdDockItem *items;
