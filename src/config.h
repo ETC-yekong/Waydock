@@ -32,6 +32,14 @@ typedef enum {
     WD_ICON_STYLE_FULL,         /* full color icons */
 } WdIconStyle;
 
+/* Dock background visual effect. */
+typedef enum {
+    WD_EFFECT_NONE = 0,      /* plain translucent color */
+    WD_EFFECT_ACRYLIC,       /* acrylic: frosted dark grain + edge highlight */
+    WD_EFFECT_FROSTED,       /* frosted glass: lighter, milky sheen */
+    WD_EFFECT_LIQUID,        /* liquid glass: glossy specular + refraction */
+} WdEffect;
+
 typedef struct {
     /* position & size */
     WdPosition position;
@@ -55,15 +63,24 @@ typedef struct {
     bool show_running;      /* show running applications */
     bool show_window_count; /* badge with the number of open windows */
     bool click_activate;    /* activate window on click when possible */
+    bool animations;        /* hover magnify + launch bounce animations */
 
     /* icon theme */
     char *icon_theme;       /* NULL = system default */
+    char *icon_pack;        /* custom icon pack directory, NULL = theme */
     WdIconStyle icon_style;
     int icon_theme_size;    /* requested theme size for icon lookup */
+
+    /* background visual effect */
+    WdEffect effect;
 
     /* pinned applications: .desktop file ids, absolute paths, or app ids */
     char **pinned;
     int pinned_count;
+
+    /* launcher ("program dock") entries, stored as "name|icon|command". */
+    char **launchers;
+    int launcher_count;
 
     /* output */
     char *output;           /* output name, NULL = default output */
@@ -117,6 +134,14 @@ void config_set_pinned(WaydockConfig *cfg, char **entries, int n);
 /* Get the current pinned list contents. Returns NULL if none. The returned
  * pointer is owned by cfg. */
 char **config_get_pinned(const WaydockConfig *cfg, int *n);
+
+/* Add/remove a launcher entry ("name|icon|command"). add returns 0 on
+ * success, 1 if invalid or already present. remove returns 0 if removed. */
+int config_launcher_add(WaydockConfig *cfg, const char *entry);
+int config_launcher_remove(WaydockConfig *cfg, const char *entry);
+
+/* Get the launcher list contents. Returns NULL if none. Owned by cfg. */
+char **config_get_launchers(const WaydockConfig *cfg, int *n);
 
 /* Write the whole configuration back to `path` (for the settings GUI and
  * pin/unpin persistence). Returns 0 on success. */

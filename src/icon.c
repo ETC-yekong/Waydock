@@ -402,9 +402,107 @@ cairo_surface_t *icon_load_path(const char *path, int size) {
     return s;
 }
 
+/* ---------------- custom icon pack ---------------- */
+
+static bool pack_name_matches(const char *filename, const char *base) {
+    const char *ext = strrchr(filename, '.');
+    if (!ext) return false;
+    if (g_ascii_strcasecmp(ext, ".png") != 0 &&
+        g_ascii_strcasecmp(ext, ".svg") != 0 &&
+        g_ascii_strcasecmp(ext, ".xpm") != 0)
+        return false;
+    size_t stem_len = (size_t)(ext - filename);
+    size_t base_len = strlen(base);
+    if (stem_len == base_len &&
+        g_ascii_strncasecmp(filename, base, stem_len) == 0)
+        return true;
+    /* Accept "<base>-symbolic" variants too. */
+    const char *suffix = "-symbolic";
+    size_t sl = strlen(suffix);
+    return stem_len == base_len + sl &&
+           g_ascii_strncasecmp(filename, base, base_len) == 0 &&
+           g_ascii_strncasecmp(filename + base_len, suffix, sl) == 0;
+}
+
+static int pack_icon_score(const char *path) {
+    if (g_str_has_suffix(path, ".svg")) return 1000;
+    if (g_str_has_suffix(path, ".png")) return 500;
+    if (g_str_has_suffix(path, ".xpm")) return 100;
+    return 0;
+}
+
+/* Recursively search a pack directory for an icon file named <base>.*.
+ * Prefers SVG, then PNG, then shallower paths. */
+static char *pack_search_dir(const char *dir, const char *base, int depth) {
+    if (depth > 8) return NULL;
+    GDir *gd = g_dir_open(dir, 0, NULL);
+    if (!gd) return NULL;
+    char *best = NULL;
+    int best_score = -1;
+    const char *fn;
+    while ((fn = g_dir_read_name(gd)) != NULL) {
+        if (fn[0] == '.') continue;
+        char *full = g_build_filename(dir, fn, NULL);
+        if (g_file_test(full, G_FILE_TEST_IS_DIR)) {
+            char *sub = pack_search_dir(full, base, depth + 1);
+            if (sub) {
+                int sc = pack_icon_score(sub) - depth * 5;
+                if (sc > best_score) {
+                    g_free(best);
+                    best = sub;
+                    best_score = sc;
+                } else {
+                    g_free(sub);
+                }
+            }
+        } else if (g_file_test(full, G_FILE_TEST_IS_REGULAR)) {
+            if (pack_name_matches(fn, base)) {
+                int sc = pack_icon_score(full) - depth * 5;
+                if (sc > best_score) {
+                    g_free(best);
+                    best = full;
+                    best_score = sc;
+                    full = NULL; /* ownership moved to best */
+                }
+            }
+        }
+        g_free(full);
+    }
+    g_dir_close(gd);
+    return best;
+}
+
+static char *lookup_icon_in_pack(const char *packdir, const char *name) {
+    if (!packdir || !*packdir || !name || !*name) return NULL;
+    if (g_path_is_absolute(name)) {
+        return g_file_test(name, G_FILE_TEST_IS_REGULAR) ? g_strdup(name)
+                                                         : NULL;
+    }
+    if (!dir_exists(packdir)) return NULL;
+    char *base = g_strdup(name);
+    char *dot = strrchr(base, '.');
+    if (dot && (g_ascii_strcasecmp(dot, ".png") == 0 ||
+                g_ascii_strcasecmp(dot, ".svg") == 0 ||
+                g_ascii_strcasecmp(dot, ".xpm") == 0))
+        *dot = '\0';
+    char *res = pack_search_dir(packdir, base, 0);
+    g_free(base);
+    return res;
+}
+
 cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
                            const char *name, int size) {
     if (!theme || !theme->base_dir || !name || !*name) return NULL;
+
+    /* A user-selected icon pack overrides the system theme. */
+    if (cfg->icon_pack && *cfg->icon_pack) {
+        char *packfile = lookup_icon_in_pack(cfg->icon_pack, name);
+        if (packfile) {
+            cairo_surface_t *ps = icon_load_path(packfile, size);
+            g_free(packfile);
+            if (ps) return ps;
+        }
+    }
 
     /* Look up the icon at the requested (already scale-adjusted) size so a
      * sufficiently large variant is chosen instead of a small one being

@@ -1,9 +1,11 @@
 #define _GNU_SOURCE
 #include "dock.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <glib.h>
 
 #include <sys/mman.h>
@@ -91,6 +93,8 @@ static void dock_free_item(WdDockItem *it) {
     }
     free(it->match_id);
     free(it->pin_entry);
+    free(it->launch_cmd);
+    free(it->launcher_name);
 }
 
 static void dock_clear_items(Dock *dock) {
@@ -149,6 +153,54 @@ static cairo_surface_t *dock_load_icon_by_app_id(Dock *dock, const char *app_id)
                                  dock->cfg->icon_size * scale);
 }
 
+/* Copy a slice of a string into dst (bounded, NUL-terminated). */
+static void copy_slice(char *dst, size_t n, const char *s, size_t len) {
+    if (n == 0) return;
+    if (len >= n) len = n - 1;
+    memcpy(dst, s, len);
+    dst[len] = '\0';
+}
+
+/* Split a launcher entry "name|icon|command" into its fields. One- and
+ * two-field forms are accepted as convenience ("command" or "name|command"). */
+static void dock_split_launcher(const char *entry, char *name, size_t name_sz,
+                                char *icon, size_t icon_sz,
+                                char *cmd, size_t cmd_sz) {
+    if (name_sz) name[0] = '\0';
+    if (icon_sz) icon[0] = '\0';
+    if (cmd_sz) cmd[0] = '\0';
+    if (!entry) return;
+    const char *p1 = strchr(entry, '|');
+    if (!p1) {
+        g_strlcpy(cmd, entry, cmd_sz);
+        return;
+    }
+    const char *p2 = strchr(p1 + 1, '|');
+    if (!p2) {
+        copy_slice(name, name_sz, entry, (size_t)(p1 - entry));
+        g_strlcpy(cmd, p1 + 1, cmd_sz);
+        return;
+    }
+    copy_slice(name, name_sz, entry, (size_t)(p1 - entry));
+    copy_slice(icon, icon_sz, p1 + 1, (size_t)(p2 - (p1 + 1)));
+    g_strlcpy(cmd, p2 + 1, cmd_sz);
+}
+
+/* Load an icon for a launcher item: a path or an icon name. */
+static cairo_surface_t *dock_load_launcher_icon(Dock *dock,
+                                                const char *icon_name) {
+    if (!icon_name || !*icon_name) return NULL;
+    int scale = dock_scale(dock);
+    int sz = dock->cfg->icon_size * scale;
+    if (strchr(icon_name, '/') || g_str_has_suffix(icon_name, ".png") ||
+        g_str_has_suffix(icon_name, ".svg") ||
+        g_str_has_suffix(icon_name, ".xpm")) {
+        cairo_surface_t *s = icon_load_path(icon_name, sz);
+        if (s) return s;
+    }
+    return icon_load_or_fallback(&dock->theme, dock->cfg, icon_name, sz);
+}
+
 int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
     if (!app_id) return -1;
     for (int i = 0; i < dock->item_count; i++) {
@@ -181,12 +233,36 @@ static void dock_add_running_item(Dock *dock, const char *app_id) {
     }
 }
 
-/* Rebuild the item list from pinned config + current running windows.
- * The order is: pinned apps first (in config order), then running apps that
- * are not already pinned. */
+/* Rebuild the item list from launcher + pinned config + current running
+ * windows. The order is: launcher entries first (in config order), then
+ * pinned apps, then running apps that are not already listed. */
 void dock_rebuild_items(Dock *dock) {
     WaydockConfig *cfg = dock->cfg;
     dock_clear_items(dock);
+
+    /* 0. Custom launcher ("program dock") entries at the start. */
+    for (int i = 0; i < cfg->launcher_count; i++) {
+        char name[128], icon[256], cmd[512];
+        dock_split_launcher(cfg->launchers[i], name, sizeof(name),
+                            icon, sizeof(icon), cmd, sizeof(cmd));
+        if (!cmd[0]) continue;
+        if (!name[0] || !icon[0]) {
+            char dn[128] = "", di[256] = "";
+            if (app_detect_command(cmd, dn, sizeof(dn), di, sizeof(di))) {
+                if (!name[0]) g_strlcpy(name, dn, sizeof(name));
+                if (!icon[0]) g_strlcpy(icon, di, sizeof(icon));
+            }
+        }
+        if (!name[0]) g_strlcpy(name, cmd, sizeof(name));
+        dock->items = realloc(dock->items,
+                              (dock->item_count + 1) * sizeof(WdDockItem));
+        WdDockItem *it = &dock->items[dock->item_count++];
+        memset(it, 0, sizeof(*it));
+        it->source = WD_ITEM_LAUNCHER;
+        it->launch_cmd = strdup(cmd);
+        it->launcher_name = strdup(name);
+        it->icon = dock_load_launcher_icon(dock, icon);
+    }
 
     /* 1. Pinned apps (only if show_pinned). */
     if (cfg->show_pinned) {
@@ -242,8 +318,21 @@ static void dock_apply_size(Dock *dock) {
     WaydockConfig *cfg = dock->cfg;
     bool horiz = (cfg->position == WD_POS_BOTTOM ||
                   cfg->position == WD_POS_TOP);
-    int zone = horiz ? dock->height : dock->width;
+    int zone = horiz ? dock->strip_h : dock->strip_w;
     zwlr_layer_surface_v1_set_exclusive_zone(dock->layer_surface, zone);
+
+    /* Only the visible strip should receive input; the transparent animation
+     * headroom must let clicks pass through to windows below. */
+    if (dock->surface && dock->wl && dock->wl->compositor) {
+        struct wl_region *reg =
+            wl_compositor_create_region(dock->wl->compositor);
+        if (reg) {
+            wl_region_add(reg, dock->strip_x, dock->strip_y, dock->strip_w,
+                          dock->strip_h);
+            wl_surface_set_input_region(dock->surface, reg);
+            wl_region_destroy(reg);
+        }
+    }
 }
 
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
@@ -333,28 +422,54 @@ void dock_reload(Dock *dock, WaydockConfig *new_cfg) {
 void dock_layout(Dock *dock) {
     WaydockConfig *cfg = dock->cfg;
     bool horiz = (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP);
+    dock->has_divider = false;
+
+    /* Transparent headroom (towards the screen interior) for the hover
+     * magnification and launch bounce. */
+    int icon = cfg->icon_size;
+    int anim_pad = cfg->animations ? (icon * 48 / 100 + 4) : 0;
+    int sx = (cfg->position == WD_POS_RIGHT) ? anim_pad : 0;
+    int sy = (cfg->position == WD_POS_BOTTOM) ? anim_pad : 0;
 
     int n = dock->item_count;
     if (n == 0) {
-        dock->width = cfg->padding * 2 + cfg->border_width * 2;
-        dock->height = cfg->padding * 2 + cfg->border_width * 2;
+        int s = cfg->padding * 2 + cfg->border_width * 2;
+        dock->strip_x = sx;
+        dock->strip_y = sy;
+        dock->strip_w = horiz ? s : s;
+        dock->strip_h = horiz ? s : s;
+        dock->width = dock->strip_w + (horiz ? 0 : anim_pad);
+        dock->height = dock->strip_h + (horiz ? anim_pad : 0);
         return;
     }
 
-    int icon = cfg->icon_size;
     int spacing = cfg->icon_spacing;
     int pad = cfg->padding;
 
+    /* Launcher items are always placed first; separate them from the app
+     * icons with a divider when both groups exist. */
+    int launcher_n = 0;
+    for (int i = 0; i < n && dock->items[i].source == WD_ITEM_LAUNCHER; i++)
+        launcher_n++;
+    bool has_sep = (launcher_n > 0 && launcher_n < n);
+    int sep = has_sep ? 16 : 0;
+
     /* total content length */
-    int content = n * icon + (n - 1) * spacing;
+    int content = n * icon + (n - 1) * spacing + sep;
     int len = content + pad * 2 + cfg->border_width * 2;
     int thick = icon + pad * 2 + cfg->border_width * 2;
 
     if (cfg->width > 0) len = cfg->width;
     if (cfg->thickness > 0) thick = cfg->thickness;
 
-    dock->width = horiz ? len : thick;
-    dock->height = horiz ? thick : len;
+    int strip_w = horiz ? len : thick;
+    int strip_h = horiz ? thick : len;
+    dock->strip_x = sx;
+    dock->strip_y = sy;
+    dock->strip_w = strip_w;
+    dock->strip_h = strip_h;
+    dock->width = strip_w + (horiz ? 0 : anim_pad);
+    dock->height = strip_h + (horiz ? anim_pad : 0);
 
     /* Position items. */
     int start = pad + cfg->border_width;
@@ -370,73 +485,304 @@ void dock_layout(Dock *dock) {
         }
     }
 
+    int pos = start;
+    int line_len = icon * 7 / 10;
+    if (line_len < 12) line_len = 12;
     for (int i = 0; i < n; i++) {
         WdDockItem *it = &dock->items[i];
-        if (horiz) {
-            it->x = start + i * (icon + spacing);
-            it->y = pad + cfg->border_width;
-            it->w = icon;
-            it->h = icon;
-        } else {
-            it->x = pad + cfg->border_width;
-            it->y = start + i * (icon + spacing);
-            it->w = icon;
-            it->h = icon;
+        if (has_sep && i == launcher_n) {
+            dock->has_divider = true;
+            if (horiz) {
+                dock->divider_x = sx + pos + sep / 2;
+                dock->divider_y = sy + strip_h / 2;
+            } else {
+                dock->divider_x = sx + strip_w / 2;
+                dock->divider_y = sy + pos + sep / 2;
+            }
+            dock->divider_len = line_len;
+            pos += sep;
         }
+        if (horiz) {
+            it->x = sx + pos;
+            it->y = sy + pad + cfg->border_width;
+        } else {
+            it->x = sx + pad + cfg->border_width;
+            it->y = sy + pos;
+        }
+        it->w = icon;
+        it->h = icon;
+        pos += icon + spacing;
     }
 }
 
 /* ---------------- rendering ---------------- */
 
-static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
-    WaydockConfig *cfg = dock->cfg;
+static uint64_t dock_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
-    /* background */
-    cairo_save(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-    cairo_set_source_rgba(cr, 0, 0, 0, 0);
-    cairo_paint(cr);
-    cairo_restore(cr);
-
-    /* rounded rect background */
-    double r = cfg->corner_radius;
+static void dock_rounded_path(cairo_t *cr, double w, double h, double r) {
+    double maxr = (w < h ? w : h) / 2.0;
+    if (r > maxr) r = maxr;
+    if (r < 0) r = 0;
     cairo_new_sub_path(cr);
     cairo_arc(cr, w - r, r, r, -M_PI_2, 0);
     cairo_arc(cr, w - r, h - r, r, 0, M_PI_2);
     cairo_arc(cr, r, h - r, r, M_PI_2, M_PI);
     cairo_arc(cr, r, r, r, M_PI, 3 * M_PI_2);
     cairo_close_path(cr);
+}
 
-    double rr = ((cfg->bg_color >> 24) & 0xFF) / 255.0;
-    double gg = ((cfg->bg_color >> 16) & 0xFF) / 255.0;
-    double bb = ((cfg->bg_color >> 8) & 0xFF) / 255.0;
-    double a = (cfg->bg_color & 0xFF) / 255.0;
-    cairo_set_source_rgba(cr, rr, gg, bb, a);
-    cairo_fill_preserve(cr);
+/* Small tiling grain texture used by the glass effects. */
+static cairo_surface_t *dock_noise_surface(void) {
+    static cairo_surface_t *noise = NULL;
+    if (noise) return noise;
+    const int n = 64;
+    noise = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, n, n);
+    if (cairo_surface_status(noise) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(noise);
+        noise = NULL;
+        return NULL;
+    }
+    unsigned char *data = cairo_image_surface_get_data(noise);
+    int stride = cairo_image_surface_get_stride(noise);
+    uint32_t seed = 0x9e3779b9u;
+    for (int y = 0; y < n; y++) {
+        uint32_t *row = (uint32_t *)(data + y * stride);
+        for (int x = 0; x < n; x++) {
+            seed = seed * 1664525u + 1013904223u;
+            unsigned a = 10 + ((seed >> 24) & 0x1F); /* 10..41 */
+            /* premultiplied white pixel */
+            row[x] = a | (a << 8) | (a << 16) | (a << 24);
+        }
+    }
+    cairo_surface_mark_dirty(noise);
+    return noise;
+}
+
+static void dock_paint_noise(cairo_t *cr, double alpha) {
+    cairo_surface_t *noise = dock_noise_surface();
+    if (!noise) return;
+    cairo_pattern_t *np = cairo_pattern_create_for_surface(noise);
+    cairo_pattern_set_extend(np, CAIRO_EXTEND_REPEAT);
+    cairo_set_source(cr, np);
+    cairo_paint_with_alpha(cr, alpha);
+    cairo_pattern_destroy(np);
+}
+
+/* Paint the dock background: base color + optional visual effect layer
+ * (acrylic, frosted glass, liquid glass) + user border. */
+static void dock_paint_background(Dock *dock, cairo_t *cr, int w, int h) {
+    WaydockConfig *cfg = dock->cfg;
+    double r = cfg->corner_radius;
+    if (r > w / 2.0) r = w / 2.0;
+    if (r > h / 2.0) r = h / 2.0;
+
+    double bg_r = ((cfg->bg_color >> 24) & 0xFF) / 255.0;
+    double bg_g = ((cfg->bg_color >> 16) & 0xFF) / 255.0;
+    double bg_b = ((cfg->bg_color >> 8) & 0xFF) / 255.0;
+    double bg_a = (cfg->bg_color & 0xFF) / 255.0;
+
+    /* Base fill. */
+    dock_rounded_path(cr, (double)w, (double)h, r);
+    cairo_set_source_rgba(cr, bg_r, bg_g, bg_b, bg_a);
+    cairo_fill(cr);
+
+    if (cfg->effect != WD_EFFECT_NONE) {
+        cairo_save(cr);
+        dock_rounded_path(cr, (double)w, (double)h, r);
+        cairo_clip(cr);
+
+        if (cfg->effect == WD_EFFECT_ACRYLIC) {
+            /* Soft top sheen fading into a darker bottom. */
+            cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 1, 1, 1, 0.16);
+            cairo_pattern_add_color_stop_rgba(g, 0.35, 1, 1, 1, 0.03);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 0, 0, 0, 0.22);
+            cairo_set_source(cr, g);
+            cairo_paint(cr);
+            cairo_pattern_destroy(g);
+            dock_paint_noise(cr, 0.28);
+
+            /* Inner rim highlight. */
+            cairo_save(cr);
+            cairo_translate(cr, 1, 1);
+            dock_rounded_path(cr, w - 2.0, h - 2.0, r > 1 ? r - 1 : 1);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.24);
+            cairo_set_line_width(cr, 1.2);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        } else if (cfg->effect == WD_EFFECT_FROSTED) {
+            /* Milky diagonal sheen. */
+            cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, w, h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 1, 1, 1, 0.24);
+            cairo_pattern_add_color_stop_rgba(g, 0.45, 1, 1, 1, 0.07);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 1, 1, 1, 0.14);
+            cairo_set_source(cr, g);
+            cairo_paint(cr);
+            cairo_pattern_destroy(g);
+            dock_paint_noise(cr, 0.36);
+
+            cairo_save(cr);
+            cairo_translate(cr, 1, 1);
+            dock_rounded_path(cr, w - 2.0, h - 2.0, r > 1 ? r - 1 : 1);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.32);
+            cairo_set_line_width(cr, 1.2);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        } else if (cfg->effect == WD_EFFECT_LIQUID) {
+            /* Glossy vertical gradient. */
+            cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, 0, h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 1, 1, 1, 0.28);
+            cairo_pattern_add_color_stop_rgba(g, 0.45, 1, 1, 1, 0.02);
+            cairo_pattern_add_color_stop_rgba(g, 0.85, 1, 1, 1, 0.04);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 1, 1, 1, 0.15);
+            cairo_set_source(cr, g);
+            cairo_paint(cr);
+            cairo_pattern_destroy(g);
+
+            /* Specular highlight band at the top. */
+            double band_h = h * 0.46;
+            cairo_save(cr);
+            cairo_translate(cr, 3, 3);
+            dock_rounded_path(cr, w - 6.0, band_h, r > 3 ? r - 3 : 1);
+            g = cairo_pattern_create_linear(0, 0, 0, band_h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 1, 1, 1, 0.34);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 1, 1, 1, 0.0);
+            cairo_set_source(cr, g);
+            cairo_fill(cr);
+            cairo_pattern_destroy(g);
+            cairo_restore(cr);
+
+            /* Colored glass glow at the bottom (tinted by border color). */
+            double br = ((cfg->border_color >> 24) & 0xFF) / 255.0;
+            double bgc = ((cfg->border_color >> 16) & 0xFF) / 255.0;
+            double bbc = ((cfg->border_color >> 8) & 0xFF) / 255.0;
+            g = cairo_pattern_create_linear(0, h * 0.55, 0, h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, br, bgc, bbc, 0.0);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, br, bgc, bbc, 0.24);
+            cairo_set_source(cr, g);
+            cairo_paint(cr);
+            cairo_pattern_destroy(g);
+            dock_paint_noise(cr, 0.10);
+
+            /* Specular rim stroke. */
+            g = cairo_pattern_create_linear(0, 0, w, h);
+            cairo_pattern_add_color_stop_rgba(g, 0.0, 1, 1, 1, 0.78);
+            cairo_pattern_add_color_stop_rgba(g, 0.5, 1, 1, 1, 0.16);
+            cairo_pattern_add_color_stop_rgba(g, 1.0, 1, 1, 1, 0.46);
+            cairo_save(cr);
+            cairo_translate(cr, 0.8, 0.8);
+            dock_rounded_path(cr, w - 1.6, h - 1.6, r > 1 ? r - 1 : 1);
+            cairo_set_source(cr, g);
+            cairo_set_line_width(cr, 1.5);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            cairo_pattern_destroy(g);
+        }
+
+        cairo_restore(cr); /* clip */
+    }
 
     if (cfg->border_width > 0) {
         double br = ((cfg->border_color >> 24) & 0xFF) / 255.0;
         double bg = ((cfg->border_color >> 16) & 0xFF) / 255.0;
-        double bb2 = ((cfg->border_color >> 8) & 0xFF) / 255.0;
+        double bb = ((cfg->border_color >> 8) & 0xFF) / 255.0;
         double ba = (cfg->border_color & 0xFF) / 255.0;
-        cairo_set_source_rgba(cr, br, bg, bb2, ba);
+        dock_rounded_path(cr, (double)w, (double)h, r);
+        cairo_set_source_rgba(cr, br, bg, bb, ba);
         cairo_set_line_width(cr, cfg->border_width);
         cairo_stroke(cr);
+    }
+}
+
+/* Launch-bounce offset for an item (direction: away from the screen edge). */
+static void dock_bounce_offset(const Dock *dock, const WdDockItem *it,
+                               uint64_t now, double *bx, double *by) {
+    *bx = 0;
+    *by = 0;
+    if (!it->bounce_start_ms || now < it->bounce_start_ms) return;
+    double t = (double)(now - it->bounce_start_ms) / 900.0;
+    if (t >= 1.0) return;
+    double amp = it->w * 0.36 * fabs(sin(t * M_PI * 3.0)) * (1.0 - 0.35 * t);
+    switch (dock->cfg->position) {
+    case WD_POS_BOTTOM: *by = -amp; break;
+    case WD_POS_TOP:    *by =  amp; break;
+    case WD_POS_LEFT:   *bx =  amp; break;
+    case WD_POS_RIGHT:  *bx = -amp; break;
+    }
+}
+
+static void dock_paint(Dock *dock, cairo_t *cr) {
+    WaydockConfig *cfg = dock->cfg;
+
+    /* Clear to transparent, then paint the themed background. */
+    cairo_save(cr);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    /* Paint the visible strip at its offset inside the (possibly larger)
+     * surface that includes the transparent animation headroom. */
+    cairo_save(cr);
+    cairo_translate(cr, dock->strip_x, dock->strip_y);
+    dock_paint_background(dock, cr, dock->strip_w, dock->strip_h);
+    cairo_restore(cr);
+
+    /* Vertical (or horizontal, for side docks) divider between launcher
+     * items and app icons. */
+    if (dock->has_divider) {
+        bool horiz = (cfg->position == WD_POS_BOTTOM ||
+                      cfg->position == WD_POS_TOP);
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.30);
+        cairo_set_line_width(cr, 1.5);
+        if (horiz) {
+            double x = dock->divider_x + 0.5;
+            double y0 = dock->divider_y - dock->divider_len / 2.0;
+            double y1 = dock->divider_y + dock->divider_len / 2.0;
+            cairo_move_to(cr, x, y0);
+            cairo_line_to(cr, x, y1);
+        } else {
+            double y = dock->divider_y + 0.5;
+            double x0 = dock->divider_x - dock->divider_len / 2.0;
+            double x1 = dock->divider_x + dock->divider_len / 2.0;
+            cairo_move_to(cr, x0, y);
+            cairo_line_to(cr, x1, y);
+        }
+        cairo_stroke(cr);
+        cairo_restore(cr);
     }
 
     /* icons */
     int scale = dock_scale(dock);
+    uint64_t now = dock_now_ms();
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
 
-        /* hover highlight */
         bool hovered = (i == dock->hover_index) && dock->has_pointer;
+        double as = (cfg->animations && it->anim_scale > 0.001)
+                        ? it->anim_scale
+                        : 1.0;
+        double bx = 0, by = 0;
+        if (cfg->animations) dock_bounce_offset(dock, it, now, &bx, &by);
+
+        /* Hover magnification + launch bounce, pivoting around the icon. */
+        cairo_save(cr);
+        double cx = it->x + it->w / 2.0, cy = it->y + it->h / 2.0;
+        cairo_translate(cr, cx + bx, cy + by);
+        cairo_scale(cr, as, as);
+        cairo_translate(cr, -cx, -cy);
+
+        /* hover highlight */
         if (hovered) {
             cairo_save(cr);
             cairo_set_source_rgba(cr, 1, 1, 1, 0.15);
             cairo_new_sub_path(cr);
-            cairo_arc(cr, it->x + it->w / 2.0, it->y + it->h / 2.0,
-                      it->w / 2.0 + 4, 0, 2 * M_PI);
+            cairo_arc(cr, cx, cy, it->w / 2.0 + 4, 0, 2 * M_PI);
             cairo_fill(cr);
             cairo_restore(cr);
         }
@@ -458,11 +804,11 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
             cairo_save(cr);
             cairo_set_source_rgba(cr, 0.45, 0.5, 0.6, 0.9);
             cairo_new_sub_path(cr);
-            cairo_arc(cr, it->x + it->w / 2.0, it->y + it->h / 2.0,
-                      it->w / 2.0 - 4, 0, 2 * M_PI);
+            cairo_arc(cr, cx, cy, it->w / 2.0 - 4, 0, 2 * M_PI);
             cairo_fill(cr);
 
-            const char *label = item_match_id(it);
+            const char *label = it->launcher_name ? it->launcher_name
+                                                  : item_match_id(it);
             char ch[2] = {0, 0};
             if (label && *label) ch[0] = (char)g_ascii_toupper(label[0]);
             if (!ch[0]) ch[0] = '?';
@@ -472,11 +818,12 @@ static void dock_paint(Dock *dock, cairo_t *cr, int w, int h) {
             cairo_set_font_size(cr, it->w * 0.55);
             cairo_text_extents_t te;
             cairo_text_extents(cr, ch, &te);
-            cairo_move_to(cr, it->x + it->w / 2 - te.width / 2 - te.x_bearing,
-                          it->y + it->h / 2 - te.height / 2 - te.y_bearing);
+            cairo_move_to(cr, cx - te.width / 2 - te.x_bearing,
+                          cy - te.height / 2 - te.y_bearing);
             cairo_show_text(cr, ch);
             cairo_restore(cr);
         }
+        cairo_restore(cr); /* end animation transform */
 
         /* Window-count badge (replaces the old single running dot). */
         if (it->running && cfg->show_window_count) {
@@ -580,7 +927,7 @@ void dock_render(Dock *dock) {
     cairo_t *cr = cairo_create(surf);
     /* Work in logical coordinates; the buffer is scale-times larger. */
     cairo_scale(cr, scale, scale);
-    dock_paint(dock, cr, w, h);
+    dock_paint(dock, cr);
     cairo_destroy(cr);
     cairo_surface_destroy(surf);
 
@@ -630,6 +977,19 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (!dock->menu) return;
     WdCtxItem items[WD_CTX_MAX_ITEMS];
     int n = 0;
+
+    /* Launcher items have a short menu (launch / settings / quit). */
+    if (it->source == WD_ITEM_LAUNCHER) {
+        items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
+        items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
+        items[n++] = (WdCtxItem){"退出", WD_CTX_QUIT, true};
+        if (dock->menu->output != dock->output)
+            dock->menu->output = dock->output;
+        menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n,
+                          it);
+        return;
+    }
+
     bool pinned = (it->source == WD_ITEM_PINNED);
 
     if (!it->running)
@@ -655,6 +1015,12 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
                 dock_show_context_menu(dock, it);
                 return;
             }
+            if (it->source == WD_ITEM_LAUNCHER) {
+                if (it->launch_cmd && *it->launch_cmd)
+                    app_launch_command(it->launch_cmd);
+                dock_animate_launch(dock, it);
+                return;
+            }
             const char *appid = item_match_id(it);
             if (dock->cfg->click_activate && it->running && appid) {
                 /* Multiple windows -> let the user pick via a popup menu. */
@@ -670,6 +1036,7 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
             } else if (it->app) {
                 app_launch(it->app);
             }
+            dock_animate_launch(dock, it);
             return;
         }
     }
@@ -686,14 +1053,14 @@ void dock_handle_motion(Dock *dock, int x, int y) {
     }
     if (hover != dock->hover_index) {
         dock->hover_index = hover;
-        dock_render(dock);
+        dock->dirty = true;
     }
 }
 
 void dock_handle_leave(Dock *dock) {
     if (dock->hover_index != -1) {
         dock->hover_index = -1;
-        dock_render(dock);
+        dock->dirty = true;
     }
 }
 
@@ -704,4 +1071,67 @@ void dock_handle_configure(Dock *dock, uint32_t serial, uint32_t width,
     dock->height = height;
     zwlr_layer_surface_v1_ack_configure(dock->layer_surface, serial);
     dock_render(dock);
+}
+
+/* ---------------- animations ---------------- */
+
+void dock_animate_launch(Dock *dock, WdDockItem *it) {
+    if (!dock || !it || !dock->cfg || !dock->cfg->animations) return;
+    it->bounce_start_ms = dock_now_ms();
+    dock->dirty = true;
+}
+
+bool dock_tick(Dock *dock) {
+    if (!dock || !dock->cfg) return false;
+    uint64_t now = dock_now_ms();
+    double dt = dock->anim_last_ms
+                    ? (double)(now - dock->anim_last_ms) / 1000.0
+                    : 0.016;
+    if (dt > 0.1) dt = 0.1;
+    if (dt < 0.001) dt = 0.001;
+    dock->anim_last_ms = now;
+
+    bool changed = false;
+    bool active = false;
+    for (int i = 0; i < dock->item_count; i++) {
+        WdDockItem *it = &dock->items[i];
+
+        /* Hover magnification: hovered icon grows, neighbours slightly. */
+        double target = 1.0;
+        if (dock->cfg->animations && dock->has_pointer &&
+            dock->hover_index >= 0) {
+            int d = i - dock->hover_index;
+            if (d < 0) d = -d;
+            if (d == 0)
+                target = 1.22;
+            else if (d == 1)
+                target = 1.08;
+        }
+        double cur = it->anim_scale > 0.001 ? it->anim_scale : 1.0;
+        double diff = target - cur;
+        if (fabs(diff) > 0.002) {
+            double k = 1.0 - exp(-dt * 16.0);
+            cur += diff * k;
+            if (fabs(target - cur) <= 0.002) cur = target;
+            active = true;
+        } else if (cur != target) {
+            cur = target;
+        }
+        if (cur != it->anim_scale) {
+            it->anim_scale = cur;
+            changed = true;
+        }
+
+        /* Launch bounce lasts 900 ms. */
+        if (it->bounce_start_ms) {
+            if (now < it->bounce_start_ms ||
+                (now - it->bounce_start_ms) >= 900) {
+                it->bounce_start_ms = 0;
+                changed = true;
+            } else {
+                active = true;
+            }
+        }
+    }
+    return changed || active;
 }

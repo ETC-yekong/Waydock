@@ -1,5 +1,6 @@
 #include "app.h"
 
+#include <ctype.h>
 #include <glib.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -295,4 +296,156 @@ bool app_launch(const WdApp *app) {
 
 const char *app_icon_name(const WdApp *app) {
     return app->icon ? app->icon : app->id;
+}
+
+bool app_launch_command(const char *cmd) {
+    if (!cmd || !*cmd) return false;
+    GError *err = NULL;
+    bool ok = g_spawn_command_line_async(cmd, &err);
+    if (!ok) {
+        g_printerr("waydock: failed to run '%s': %s\n", cmd,
+                   err ? err->message : "unknown");
+        g_clear_error(&err);
+    }
+    return ok;
+}
+
+/* Extract the first shell token of `cmd` (handles simple quoting). */
+static void first_token_of(const char *cmd, char *out, size_t outsz) {
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    if (!cmd) return;
+    while (*cmd && isspace((unsigned char)*cmd)) cmd++;
+    char quote = 0;
+    if (*cmd == '"' || *cmd == '\'') quote = *cmd++;
+    size_t o = 0;
+    while (*cmd && o + 1 < outsz) {
+        if (quote) {
+            if (*cmd == quote) break;
+        } else if (isspace((unsigned char)*cmd)) {
+            break;
+        }
+        out[o++] = *cmd++;
+    }
+    out[o] = '\0';
+}
+
+/* Scan installed .desktop files for an Exec whose first token basename
+ * matches `base`, filling name/icon from the first match. */
+static bool match_command_desktop(const char *base,
+                                  char *name_out, size_t name_sz,
+                                  char *icon_out, size_t icon_sz) {
+    char *dirs = build_data_dir_list();
+    if (!dirs) return false;
+    bool found = false;
+    char **parts = g_strsplit(dirs, ":", -1);
+    for (int i = 0; parts[i] && !found; i++) {
+        if (*parts[i] == '\0') continue;
+        for (size_t d = 0; d < G_N_ELEMENTS(data_dirs_hint) && !found; d++) {
+            char *dirpath =
+                g_build_filename(parts[i], data_dirs_hint[d], NULL);
+            GDir *gd = g_dir_open(dirpath, 0, NULL);
+            if (!gd) {
+                g_free(dirpath);
+                continue;
+            }
+            const char *fn;
+            while ((fn = g_dir_read_name(gd)) != NULL) {
+                if (!g_str_has_suffix(fn, ".desktop")) continue;
+                char *path = g_build_filename(dirpath, fn, NULL);
+                GKeyFile *kf = g_key_file_new();
+                if (g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE,
+                                              NULL)) {
+                    char *type = g_key_file_get_string(
+                        kf, "Desktop Entry", "Type", NULL);
+                    bool ok_type = !type || !strcmp(type, "Application");
+                    g_free(type);
+                    if (ok_type) {
+                        char *exec = g_key_file_get_string(
+                            kf, "Desktop Entry", "Exec", NULL);
+                        char tok[512];
+                        first_token_of(exec, tok, sizeof(tok));
+                        g_free(exec);
+                        const char *tb = strrchr(tok, '/');
+                        tb = tb ? tb + 1 : tok;
+                        if (tok[0] && g_ascii_strcasecmp(tb, base) == 0) {
+                            char *nm = g_key_file_get_locale_string(
+                                kf, "Desktop Entry", "Name", NULL, NULL);
+                            char *ic = g_key_file_get_string(
+                                kf, "Desktop Entry", "Icon", NULL);
+                            if (nm && name_out && name_sz)
+                                g_strlcpy(name_out, nm, name_sz);
+                            if (ic && icon_out && icon_sz)
+                                g_strlcpy(icon_out, ic, icon_sz);
+                            g_free(nm);
+                            g_free(ic);
+                            found = true;
+                        }
+                    }
+                }
+                g_key_file_free(kf);
+                g_free(path);
+                if (found) break;
+            }
+            g_dir_close(gd);
+            g_free(dirpath);
+        }
+    }
+    g_strfreev(parts);
+    g_free(dirs);
+    return found;
+}
+
+bool app_detect_command(const char *cmd, char *name_out, size_t name_sz,
+                        char *icon_out, size_t icon_sz) {
+    if (name_out && name_sz > 0) name_out[0] = '\0';
+    if (icon_out && icon_sz > 0) icon_out[0] = '\0';
+    if (!cmd || !*cmd) return false;
+    char tok[512];
+    first_token_of(cmd, tok, sizeof(tok));
+    if (!tok[0]) return false;
+    const char *base = strrchr(tok, '/');
+    base = base ? base + 1 : tok;
+
+    /* 1. Try the token (and the token without .desktop) as a desktop id. */
+    char *desk = app_resolve_desktop(tok);
+    if (!desk) {
+        char id[512];
+        g_strlcpy(id, base, sizeof(id));
+        if (g_str_has_suffix(id, ".desktop")) {
+            size_t l = strlen(id);
+            if (l >= 8) id[l - 8] = '\0';
+        }
+        desk = app_resolve_desktop(id);
+    }
+    if (desk) {
+        WdApp app;
+        if (app_parse(desk, &app)) {
+            if (name_out && name_sz > 0 && app.name)
+                g_strlcpy(name_out, app.name, name_sz);
+            const char *ic = app_icon_name(&app);
+            if (icon_out && icon_sz > 0 && ic)
+                g_strlcpy(icon_out, ic, icon_sz);
+            app_free(&app);
+            g_free(desk);
+            return true;
+        }
+        g_free(desk);
+    }
+
+    /* 2. Scan installed desktop files for a matching Exec command. */
+    if (match_command_desktop(base, name_out, name_sz, icon_out, icon_sz)) {
+        if (icon_out && icon_sz > 0 && !icon_out[0])
+            g_strlcpy(icon_out, base, icon_sz);
+        return true;
+    }
+
+    /* 3. Fallback: use the command basename. */
+    if (name_out && name_sz > 0) {
+        g_strlcpy(name_out, base, name_sz);
+        if (name_out[0])
+            name_out[0] = (char)g_ascii_toupper(name_out[0]);
+    }
+    if (icon_out && icon_sz > 0) g_strlcpy(icon_out, base, icon_sz);
+    return true;
 }

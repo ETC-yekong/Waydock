@@ -40,6 +40,10 @@ static WaydockConfig *g_cfg = NULL;
  * the docks (not yet applied/persisted). */
 static bool g_previewing = false;
 
+/* True while any dock is animating (hover magnify / launch bounce); shortens
+ * the main-loop poll timeout so animations run at ~60 fps. */
+static bool g_animating = false;
+
 /* Config file we watch for changes (NULL = never / display-socket default). */
 static const char *g_config_path = NULL;
 static struct timespec g_config_mtime = {0};
@@ -200,7 +204,13 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
     const char *entry = it->pin_entry ? it->pin_entry : it->match_id;
     switch (act) {
     case WD_CTX_LAUNCH:
-        if (it->app) app_launch(it->app);
+        if (it->launch_cmd && *it->launch_cmd) {
+            app_launch_command(it->launch_cmd);
+            dock_animate_launch(d, it);
+        } else if (it->app) {
+            app_launch(it->app);
+            dock_animate_launch(d, it);
+        }
         break;
     case WD_CTX_CLOSE_ALL:
         if (it->match_id)
@@ -564,7 +574,7 @@ int main(int argc, char **argv) {
         wl_display_flush(wl.display);
 
         struct pollfd pfd = {.fd = wlfd, .events = POLLIN};
-        int pr = poll(&pfd, 1, 200); /* 200 ms timeout to re-check g_running */
+        int pr = poll(&pfd, 1, g_animating ? 16 : 200);
         if (pr < 0) {
             if (errno == EINTR) {
                 wl_display_cancel_read(wl.display);
@@ -579,13 +589,17 @@ int main(int argc, char **argv) {
         }
         wl_display_dispatch_pending(wl.display);
 
-        /* Redraw docks that need it (toplevel changed etc.). */
+        /* Advance animations and redraw docks that need it. */
+        bool animating = false;
         for (int i = 0; i < g_dock_count; i++) {
-            if (g_docks[i].dirty) {
+            bool ticked = dock_tick(&g_docks[i]);
+            if (ticked) animating = true;
+            if (g_docks[i].dirty || ticked) {
                 dock_render(&g_docks[i]);
                 g_docks[i].dirty = false;
             }
         }
+        g_animating = animating;
 
         /* Hot reload: pick up config file edits. */
         if (cfg_changed()) cfg_hot_reload();

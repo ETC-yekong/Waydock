@@ -2,6 +2,7 @@
 #define WAYDOCK_APP_H
 
 #include <stdbool.h>
+#include <stddef.h>
 
 /* A parsed application entry, backed by a .desktop file. */
 typedef struct {
@@ -30,5 +31,15 @@ bool app_launch(const WdApp *app);
 
 /* Best-effort: return the icon name for an app. */
 const char *app_icon_name(const WdApp *app);
+
+/* Run an arbitrary shell command line (used by launcher items). */
+bool app_launch_command(const char *cmd);
+
+/* Best-effort detection of a display name and icon name for a launch command:
+ * tries a .desktop lookup on the command's first token, then scans installed
+ * .desktop files for an Exec whose first token matches, and finally falls
+ * back to the command basename. Returns false if `cmd` is empty. */
+bool app_detect_command(const char *cmd, char *name_out, size_t name_sz,
+                        char *icon_out, size_t icon_sz);
 
 #endif

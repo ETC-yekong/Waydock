@@ -9,19 +9,22 @@
 #include "wayland.h"
 
 /* A settings dialog: a layer-shell overlay popup with controls for the
- * common Waydock options. Edits apply to the live config immediately
- * (via the on_change callback, which redraws the docks); "Apply" persists
- * the config to disk.
+ * common Waydock options. Edits are staged in a draft copy and previewed
+ * live on the docks; "Apply" commits and persists them, closing without
+ * applying restores the last applied config.
  *
  * The dialog is organised as a left sidebar with category tabs and a
  * right-hand page showing the controls of the selected category. The
- * "config" page also hosts an in-dialog file browser used to import a
- * config file from disk or export the current config to a directory. */
+ * "beauty" page holds visual effect / animation / icon pack controls, the
+ * "launcher" page manages custom launcher items, and the "config" page hosts
+ * an in-dialog file browser used to import/export a config file. */
 
 #define WD_SETTINGS_BROWSE_ROWS 9
 #define WD_SETTINGS_BROWSE_MAX 96
 #define WD_SETTINGS_NAME_MAX 128
+#define WD_SETTINGS_CMD_MAX 256
 #define WD_SETTINGS_PATH_MAX 1024
+#define WD_SETTINGS_LAUNCHER_ROWS 4
 
 /* Widget kinds -- one per control in the dialog. */
 typedef enum {
@@ -29,6 +32,8 @@ typedef enum {
     WD_SK_TAB_POS = 0,
     WD_SK_TAB_SIZE,
     WD_SK_TAB_BEHAVIOR,
+    WD_SK_TAB_BEAUTY,
+    WD_SK_TAB_LAUNCHER,
     WD_SK_TAB_CONFIG,
     /* position page */
     WD_SK_POS_BOTTOM,
@@ -48,6 +53,24 @@ typedef enum {
     WD_SK_TOGGLE_RUNNING,
     WD_SK_TOGGLE_COUNT,
     WD_SK_TOGGLE_CLICK,
+    /* beauty page */
+    WD_SK_EFFECT_NONE,
+    WD_SK_EFFECT_ACRYLIC,
+    WD_SK_EFFECT_FROSTED,
+    WD_SK_EFFECT_LIQUID,
+    WD_SK_TOGGLE_ANIM,
+    WD_SK_BTN_ICON_PACK,
+    WD_SK_BTN_ICON_PACK_CLEAR,
+    /* launcher page */
+    WD_SK_L_NAME,
+    WD_SK_L_ICON,
+    WD_SK_L_CMD,
+    WD_SK_BTN_L_DETECT,
+    WD_SK_BTN_L_ADD,
+    WD_SK_BTN_L_PREV,
+    WD_SK_BTN_L_NEXT,
+    WD_SK_L_ROW_BASE,
+    WD_SK_L_DEL_BASE = WD_SK_L_ROW_BASE + WD_SETTINGS_LAUNCHER_ROWS,
     /* config page */
     WD_SK_BTN_OPEN_CONFIG,
     WD_SK_BTN_IMPORT,
@@ -55,7 +78,7 @@ typedef enum {
     /* footer buttons */
     WD_SK_BTN_APPLY,
     WD_SK_BTN_CLOSE,
-    /* file browser (import / export) */
+    /* file browser (import / export / icon pack) */
     WD_SK_BTN_BROWSE_UP,
     WD_SK_BTN_BROWSE_PREV,
     WD_SK_BTN_BROWSE_NEXT,
@@ -81,6 +104,7 @@ typedef enum {
     WD_BROWSE_NONE = 0,
     WD_BROWSE_IMPORT,
     WD_BROWSE_EXPORT,
+    WD_BROWSE_ICON_PACK,
 } WdBrowseMode;
 
 typedef struct WdSettings {
@@ -106,7 +130,7 @@ typedef struct WdSettings {
     int hover;              /* widget under pointer, -1 = none */
     int drag;               /* slider being dragged, -1 = none */
 
-    int tab;                /* active sidebar category (0..3) */
+    int tab;                /* active sidebar category */
     WdSettingWidget widgets[WD_SK_COUNT];
 
     /* Sliders' numeric-entry state: edit_kind is the slider widget whose
@@ -136,7 +160,7 @@ typedef struct WdSettings {
      * being shown on the docks but nothing has been saved yet. */
     bool dirty;
 
-    /* In-dialog file browser state (import / export). */
+    /* In-dialog file browser state (import / export / icon pack). */
     WdBrowseMode browse_mode;
     char browse_dir[WD_SETTINGS_PATH_MAX];
     WdSettingsBrowseEntry browse_entries[WD_SETTINGS_BROWSE_MAX];
@@ -146,6 +170,14 @@ typedef struct WdSettings {
     bool export_editing;
     char export_name[WD_SETTINGS_NAME_MAX];
     int export_cursor;
+
+    /* Launcher page form state (field: 0 = none, 1 = name, 2 = icon, 3 = cmd). */
+    int launcher_edit_field;
+    char l_name[WD_SETTINGS_NAME_MAX];
+    char l_icon[WD_SETTINGS_NAME_MAX];
+    char l_cmd[WD_SETTINGS_CMD_MAX];
+    int l_cursor;
+    int launcher_page;
 
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);

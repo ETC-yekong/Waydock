@@ -27,13 +27,20 @@ void config_set_defaults(WaydockConfig *cfg) {
     cfg->show_running = true;
     cfg->show_window_count = true;
     cfg->click_activate = true;
+    cfg->animations = true;
 
     cfg->icon_theme = NULL;
+    cfg->icon_pack = NULL;
     cfg->icon_style = WD_ICON_STYLE_SYMBOLIC;
     cfg->icon_theme_size = 48;
 
+    cfg->effect = WD_EFFECT_NONE;
+
     cfg->pinned = NULL;
     cfg->pinned_count = 0;
+
+    cfg->launchers = NULL;
+    cfg->launcher_count = 0;
 
     cfg->output = NULL;
 
@@ -109,6 +116,12 @@ static void append_pinned(WaydockConfig *cfg, const char *v) {
     cfg->pinned[cfg->pinned_count++] = strdup(v);
 }
 
+static void append_launcher(WaydockConfig *cfg, const char *v) {
+    cfg->launchers = realloc(cfg->launchers,
+                             (cfg->launcher_count + 1) * sizeof(char *));
+    cfg->launchers[cfg->launcher_count++] = strdup(v);
+}
+
 /* Handle a key=value line under the given section. Returns 0 on success. */
 static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
                     const char *value) {
@@ -150,11 +163,19 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
         else if (!strcmp(key, "border-color")) return parse_color(value, &cfg->border_color);
         else if (!strcmp(key, "border-width")) return parse_int(value, &cfg->border_width);
         else if (!strcmp(key, "corner-radius")) return parse_int(value, &cfg->corner_radius);
+        else if (!strcmp(key, "effect")) {
+            if (!strcmp(value, "none") || !strcmp(value, "solid")) cfg->effect = WD_EFFECT_NONE;
+            else if (!strcmp(value, "acrylic")) cfg->effect = WD_EFFECT_ACRYLIC;
+            else if (!strcmp(value, "frosted")) cfg->effect = WD_EFFECT_FROSTED;
+            else if (!strcmp(value, "liquid")) cfg->effect = WD_EFFECT_LIQUID;
+            else return -1;
+        }
         else return -1;
         return 0;
     }
     if (!strcmp(section, "icons")) {
         if (!strcmp(key, "theme")) set_str(&cfg->icon_theme, value);
+        else if (!strcmp(key, "pack")) set_str(&cfg->icon_pack, value);
         else if (!strcmp(key, "style")) {
             if (!strcmp(value, "symbolic")) cfg->icon_style = WD_ICON_STYLE_SYMBOLIC;
             else if (!strcmp(value, "full")) cfg->icon_style = WD_ICON_STYLE_FULL;
@@ -168,12 +189,20 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
         else if (!strcmp(key, "show-running")) return parse_bool(value, &cfg->show_running);
         else if (!strcmp(key, "show-window-count")) return parse_bool(value, &cfg->show_window_count);
         else if (!strcmp(key, "click-activate")) return parse_bool(value, &cfg->click_activate);
+        else if (!strcmp(key, "animations")) return parse_bool(value, &cfg->animations);
         else return -1;
         return 0;
     }
     if (!strcmp(section, "pinned")) {
         if (!strcmp(key, "app")) {
             append_pinned(cfg, value);
+            return 0;
+        }
+        return -1;
+    }
+    if (!strcmp(section, "launchers")) {
+        if (!strcmp(key, "entry")) {
+            append_launcher(cfg, value);
             return 0;
         }
         return -1;
@@ -288,10 +317,13 @@ const char *config_default_write_path(void) {
 
 void config_free(WaydockConfig *cfg) {
     free(cfg->icon_theme);
+    free(cfg->icon_pack);
     free(cfg->output);
     free(cfg->background_image);
     for (int i = 0; i < cfg->pinned_count; i++) free(cfg->pinned[i]);
     free(cfg->pinned);
+    for (int i = 0; i < cfg->launcher_count; i++) free(cfg->launchers[i]);
+    free(cfg->launchers);
     config_set_defaults(cfg);
 }
 
@@ -299,6 +331,7 @@ void config_copy(WaydockConfig *dst, const WaydockConfig *src) {
     if (dst == src) return;
     *dst = *src;
     dst->icon_theme = src->icon_theme ? strdup(src->icon_theme) : NULL;
+    dst->icon_pack = src->icon_pack ? strdup(src->icon_pack) : NULL;
     dst->output = src->output ? strdup(src->output) : NULL;
     dst->background_image =
         src->background_image ? strdup(src->background_image) : NULL;
@@ -311,6 +344,17 @@ void config_copy(WaydockConfig *dst, const WaydockConfig *src) {
             for (int i = 0; i < src->pinned_count; i++)
                 dst->pinned[i] =
                     src->pinned[i] ? strdup(src->pinned[i]) : NULL;
+        }
+    }
+    dst->launchers = NULL;
+    dst->launcher_count = 0;
+    if (src->launcher_count > 0) {
+        dst->launchers = calloc((size_t)src->launcher_count, sizeof(char *));
+        if (dst->launchers) {
+            dst->launcher_count = src->launcher_count;
+            for (int i = 0; i < src->launcher_count; i++)
+                dst->launchers[i] =
+                    src->launchers[i] ? strdup(src->launchers[i]) : NULL;
         }
     }
 }
@@ -360,6 +404,35 @@ char **config_get_pinned(const WaydockConfig *cfg, int *n) {
     return cfg->pinned;
 }
 
+/* ---- runtime launcher editing (settings GUI) ---- */
+
+int config_launcher_add(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->launcher_count; i++)
+        if (!strcmp(cfg->launchers[i], entry)) return 1;
+    append_launcher(cfg, entry);
+    return 0;
+}
+
+int config_launcher_remove(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->launcher_count; i++) {
+        if (!strcmp(cfg->launchers[i], entry)) {
+            free(cfg->launchers[i]);
+            memmove(&cfg->launchers[i], &cfg->launchers[i + 1],
+                    (size_t)(cfg->launcher_count - i - 1) * sizeof(char *));
+            cfg->launcher_count--;
+            return 0;
+        }
+    }
+    return 1;
+}
+
+char **config_get_launchers(const WaydockConfig *cfg, int *n) {
+    if (n) *n = cfg->launcher_count;
+    return cfg->launchers;
+}
+
 /* ---- persistence ---- */
 
 static const char *pos_str(WdPosition p) {
@@ -396,6 +469,16 @@ static const char *style_str(WdIconStyle s) {
     return s == WD_ICON_STYLE_SYMBOLIC ? "symbolic" : "full";
 }
 
+static const char *effect_str(WdEffect e) {
+    switch (e) {
+    case WD_EFFECT_ACRYLIC: return "acrylic";
+    case WD_EFFECT_FROSTED: return "frosted";
+    case WD_EFFECT_LIQUID: return "liquid";
+    case WD_EFFECT_NONE:
+    default: return "none";
+    }
+}
+
 /* Write the whole configuration back to `path`. Returns 0 on success. */
 int config_save(const WaydockConfig *cfg, const char *path) {
     FILE *f = fopen(path, "w");
@@ -420,10 +503,12 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "background-color = %08x\n", cfg->bg_color);
     fprintf(f, "border-color = %08x\n", cfg->border_color);
     fprintf(f, "border-width = %d\n", cfg->border_width);
+    fprintf(f, "effect = %s\n", effect_str(cfg->effect));
     fprintf(f, "\n");
 
     fprintf(f, "[icons]\n");
     if (cfg->icon_theme) fprintf(f, "theme = %s\n", cfg->icon_theme);
+    if (cfg->icon_pack) fprintf(f, "pack = %s\n", cfg->icon_pack);
     fprintf(f, "style = %s\n", style_str(cfg->icon_style));
     fprintf(f, "theme-size = %d\n", cfg->icon_theme_size);
     fprintf(f, "\n");
@@ -433,6 +518,7 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "show-running = %s\n", bool_str(cfg->show_running));
     fprintf(f, "show-window-count = %s\n", bool_str(cfg->show_window_count));
     fprintf(f, "click-activate = %s\n", bool_str(cfg->click_activate));
+    fprintf(f, "animations = %s\n", bool_str(cfg->animations));
     fprintf(f, "\n");
 
     if (cfg->pinned_count > 0) {
@@ -443,6 +529,11 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     }
     if (cfg->has_background && cfg->background_image)
         fprintf(f, "[background]\nimage = %s\n", cfg->background_image);
+    if (cfg->launcher_count > 0) {
+        fprintf(f, "\n[launchers]\n");
+        for (int i = 0; i < cfg->launcher_count; i++)
+            fprintf(f, "entry = %s\n", cfg->launchers[i]);
+    }
 
     return fclose(f) == 0 ? 0 : -1;
 }

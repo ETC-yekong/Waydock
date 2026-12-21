@@ -17,6 +17,7 @@ struct WdMenu;
 typedef enum {
     WD_ITEM_PINNED = 0,  /* a pinned launcher (may or may not be running) */
     WD_ITEM_RUNNING,     /* a running application (not necessarily pinned) */
+    WD_ITEM_LAUNCHER,    /* custom launcher at the start of the dock */
 } WdItemSource;
 
 /* A single entry shown on the dock (pinned app or running window). */
@@ -24,11 +25,15 @@ typedef struct {
     WdApp *app;            /* parsed .desktop entry (may be NULL if unresolvable) */
     char *match_id;        /* app_id used to match toplevels (independent of app) */
     char *pin_entry;       /* original pinned config string, or NULL if running */
+    char *launch_cmd;      /* shell command (launcher items only) */
+    char *launcher_name;   /* display name (launcher items only) */
     cairo_surface_t *icon; /* rendered icon surface */
     WdItemSource source;
     bool running;          /* has at least one matching toplevel */
     int window_count;      /* number of open windows (0 if not running) */
     int x, y, w, h;        /* on-screen hitbox in surface coords */
+    double anim_scale;     /* animated magnification, 1.0 = normal */
+    uint64_t bounce_start_ms; /* launch bounce start (0 = idle) */
 } WdDockItem;
 
 typedef struct {
@@ -60,6 +65,17 @@ typedef struct {
     int hover_index;        /* -1 = none */
 
     bool dirty;             /* needs redraw */
+
+    /* Divider between launcher items and app items (when both exist). */
+    bool has_divider;
+    int divider_x, divider_y, divider_len;
+
+    /* Visible dock strip inside the surface. The surface may include extra
+     * transparent headroom (on the side facing the screen interior) so hover
+     * magnification and the launch bounce are not clipped. */
+    int strip_x, strip_y, strip_w, strip_h;
+
+    uint64_t anim_last_ms;  /* last animation tick time */
 } Dock;
 
 /* Rebuild the item list from pinned config + current running windows. */
@@ -99,5 +115,12 @@ void dock_handle_leave(Dock *dock);
 
 /* Recompute item hitboxes from the current layout. */
 void dock_layout(Dock *dock);
+
+/* Advance hover-magnify / launch-bounce animations. Returns true when the
+ * dock changed and needs to be redrawn. */
+bool dock_tick(Dock *dock);
+
+/* Trigger the launch bounce animation on an item. */
+void dock_animate_launch(Dock *dock, WdDockItem *it);
 
 #endif
