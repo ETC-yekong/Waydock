@@ -53,6 +53,17 @@ typedef struct WdMenu {
     void *shm_data;
     size_t shm_size;
 
+    /* Fullscreen transparent click-catcher shown underneath the popup so a
+     * click anywhere outside the menu (desktop, other windows, dock) dismisses
+     * it. */
+    struct wl_surface *dismiss_surface;
+    struct zwlr_layer_surface_v1 *dismiss_layer_surface;
+    struct wl_buffer *dismiss_buffer;
+    void *dismiss_shm;
+    size_t dismiss_shm_size;
+    int dismiss_w, dismiss_h;
+    bool dismiss_configured;
+
     bool visible;
     bool has_pointer;
     int hover_index;        /* -1 = none */

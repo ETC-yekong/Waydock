@@ -55,6 +55,7 @@ typedef struct {
      * draw the next one. */
     struct wl_buffer *buffers[2];
     void *shm_data[2];
+    bool buf_busy[2];       /* attached and not yet released by compositor */
     size_t shm_size;        /* per-buffer size */
     int buf_pw, buf_ph;     /* physical size of the current buffers */
     int buf_index;          /* slot to draw next */
@@ -100,8 +101,9 @@ void dock_destroy(Dock *dock);
  * the icon theme, update layer-surface anchor/margin, rebuild items. */
 void dock_reload(Dock *dock, WaydockConfig *new_cfg);
 
-/* Redraw the dock contents into the shm buffer and commit. */
-void dock_render(Dock *dock);
+/* Redraw the dock contents into a free shm buffer and commit. Returns false
+ * if no buffer was available this frame (frame skipped, retry needed). */
+bool dock_render(Dock *dock);
 
 /* Called when the layer surface receives a configure event. */
 void dock_handle_configure(Dock *dock, uint32_t serial, uint32_t width,

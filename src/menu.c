@@ -117,6 +117,126 @@ static void menu_teardown_surface(WdMenu *m) {
     m->configured = false;
 }
 
+/* ---------------- dismiss backdrop ---------------- */
+
+/* Fullscreen transparent layer surface shown under the popup. It captures
+ * clicks outside the menu so they can dismiss it (Wayland has no pointer grab
+ * for regular layer surfaces). */
+
+static void menu_render_dismiss(WdMenu *m);
+
+static void dismiss_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
+                                    uint32_t serial, uint32_t width,
+                                    uint32_t height) {
+    WdMenu *m = data;
+    m->dismiss_configured = true;
+    m->dismiss_w = (int)width;
+    m->dismiss_h = (int)height;
+    zwlr_layer_surface_v1_ack_configure(ls, serial);
+    menu_render_dismiss(m);
+}
+
+static void dismiss_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
+    (void)data;
+    (void)ls;
+}
+
+static const struct zwlr_layer_surface_v1_listener dismiss_layer_listener = {
+    .configure = dismiss_layer_configure,
+    .closed = dismiss_layer_closed,
+};
+
+static void menu_render_dismiss(WdMenu *m) {
+    if (!m->dismiss_surface || !m->dismiss_configured) return;
+    int scale = menu_scale(m);
+    int w = m->dismiss_w > 0 ? m->dismiss_w : 1;
+    int h = m->dismiss_h > 0 ? m->dismiss_h : 1;
+    int pw = w * scale, ph = h * scale;
+    int stride = pw * 4;
+    size_t size = (size_t)stride * ph;
+
+    if (!m->dismiss_buffer || m->dismiss_shm_size != size) {
+        if (m->dismiss_buffer) {
+            wl_buffer_destroy(m->dismiss_buffer);
+            m->dismiss_buffer = NULL;
+        }
+        if (m->dismiss_shm) {
+            munmap(m->dismiss_shm, m->dismiss_shm_size);
+            m->dismiss_shm = NULL;
+        }
+        int fd = create_shm_file(size);
+        if (fd < 0) return;
+        void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (data == MAP_FAILED) {
+            close(fd);
+            return;
+        }
+        memset(data, 0, size); /* fully transparent */
+        struct wl_shm_pool *pool = wl_shm_create_pool(m->wl->shm, fd, size);
+        m->dismiss_buffer = wl_shm_pool_create_buffer(
+            pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        close(fd);
+        m->dismiss_shm = data;
+        m->dismiss_shm_size = size;
+    }
+    wl_surface_set_buffer_scale(m->dismiss_surface, scale);
+    wl_surface_attach(m->dismiss_surface, m->dismiss_buffer, 0, 0);
+    wl_surface_damage(m->dismiss_surface, 0, 0, w, h);
+    wl_surface_commit(m->dismiss_surface);
+}
+
+static bool menu_create_dismiss(WdMenu *m) {
+    if (m->dismiss_surface) return true;
+    m->dismiss_surface = wl_compositor_create_surface(m->wl->compositor);
+    struct wl_output *out = m->output ? m->output->output
+                            : (m->wl->focused ? m->wl->focused->output : NULL);
+    m->dismiss_layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+        m->wl->layer_shell, m->dismiss_surface, out,
+        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "waydock-menu-dismiss");
+    if (!m->dismiss_layer_surface) {
+        wl_surface_destroy(m->dismiss_surface);
+        m->dismiss_surface = NULL;
+        return false;
+    }
+    zwlr_layer_surface_v1_add_listener(m->dismiss_layer_surface,
+                                       &dismiss_layer_listener, m);
+    zwlr_layer_surface_v1_set_exclusive_zone(m->dismiss_layer_surface, -1);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        m->dismiss_layer_surface,
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_set_anchor(
+        m->dismiss_layer_surface,
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_size(m->dismiss_layer_surface, 0, 0);
+    m->dismiss_configured = false;
+    wl_surface_commit(m->dismiss_surface);
+    return true;
+}
+
+static void menu_teardown_dismiss(WdMenu *m) {
+    if (m->dismiss_buffer) {
+        wl_buffer_destroy(m->dismiss_buffer);
+        m->dismiss_buffer = NULL;
+    }
+    if (m->dismiss_shm) {
+        munmap(m->dismiss_shm, m->dismiss_shm_size);
+        m->dismiss_shm = NULL;
+        m->dismiss_shm_size = 0;
+    }
+    if (m->dismiss_layer_surface) {
+        zwlr_layer_surface_v1_destroy(m->dismiss_layer_surface);
+        m->dismiss_layer_surface = NULL;
+    }
+    if (m->dismiss_surface) {
+        wl_surface_destroy(m->dismiss_surface);
+        m->dismiss_surface = NULL;
+    }
+    m->dismiss_configured = false;
+}
+
 bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
                WdToplevelState *toplevels, WdOutput *output) {
     memset(m, 0, sizeof(*m));
@@ -131,6 +251,7 @@ bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
 
 void menu_destroy(WdMenu *m) {
     menu_teardown_surface(m);
+    menu_teardown_dismiss(m);
     free(m->app_id);
     memset(m, 0, sizeof(*m));
 }
@@ -149,7 +270,13 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
     if (count <= 0 || count > WD_CTX_MAX_ITEMS) return;
 
     menu_teardown_surface(m);
-    if (!menu_create_surface(m)) return;
+    menu_teardown_dismiss(m);
+    /* Backdrop first (lower layer), then the menu on top. */
+    if (!menu_create_dismiss(m)) return;
+    if (!menu_create_surface(m)) {
+        menu_teardown_dismiss(m);
+        return;
+    }
 
     free(m->app_id);
     m->app_id = NULL;
@@ -258,7 +385,12 @@ void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     /* Always start with a fresh surface: any previous popup was fully torn
      * down on hide, so no stale content can survive. */
     menu_teardown_surface(m);
-    if (!menu_create_surface(m)) return;
+    menu_teardown_dismiss(m);
+    if (!menu_create_dismiss(m)) return;
+    if (!menu_create_surface(m)) {
+        menu_teardown_dismiss(m);
+        return;
+    }
 
     free(m->app_id);
     m->app_id = strdup(app_id ? app_id : "");
@@ -343,6 +475,7 @@ void menu_hide(WdMenu *m) {
      * the popup at a wrong position (beside the dock) covering other icons.
      * Destroying the wl_surface guarantees the compositor unmaps it fully. */
     menu_teardown_surface(m);
+    menu_teardown_dismiss(m);
 
     if (m->on_close) m->on_close(m->on_close_data);
 }

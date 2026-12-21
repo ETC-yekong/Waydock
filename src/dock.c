@@ -19,6 +19,17 @@
 
 /* ---------------- shm buffer helpers ---------------- */
 
+/* Compositor tells us when it is done reading a wl_buffer; only then may we
+ * overwrite that buffer slot again. */
+static void dock_buffer_release(void *data, struct wl_buffer *buffer) {
+    (void)buffer;
+    if (data) *(bool *)data = false;
+}
+
+static const struct wl_buffer_listener dock_buffer_listener = {
+    .release = dock_buffer_release,
+};
+
 /* Create an anonymous shared-memory fd using memfd_create (no filesystem
  * write needed), falling back to a temp file under /tmp. */
 static int create_shm_file(size_t size) {
@@ -877,7 +888,7 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
     }
 }
 
-void dock_render(Dock *dock) {
+bool dock_render(Dock *dock) {
     /* Logical size. */
     int w = dock->width > 0 ? dock->width : 1;
     int h = dock->height > 0 ? dock->height : 1;
@@ -911,14 +922,14 @@ void dock_render(Dock *dock) {
             int fd = create_shm_file(size);
             if (fd < 0) {
                 fprintf(stderr, "waydock: failed to create shm file\n");
-                return;
+                return false;
             }
             void *data =
                 mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
             if (data == MAP_FAILED) {
                 fprintf(stderr, "waydock: mmap failed\n");
                 close(fd);
-                return;
+                return false;
             }
             struct wl_shm_pool *pool = wl_shm_create_pool(dock->wl->shm, fd, size);
             dock->buffers[b] = wl_shm_pool_create_buffer(
@@ -926,14 +937,32 @@ void dock_render(Dock *dock) {
             wl_shm_pool_destroy(pool);
             close(fd);
             dock->shm_data[b] = data;
+            dock->buf_busy[b] = false;
+            if (dock->buffers[b]) {
+                wl_buffer_add_listener(dock->buffers[b], &dock_buffer_listener,
+                                       &dock->buf_busy[b]);
+            }
         }
         dock->buf_pw = pw;
         dock->buf_ph = ph;
         dock->buf_index = 0;
     }
 
-    int bi = dock->buf_index;
-    dock->buf_index ^= 1;
+    /* Pick a slot the compositor has released. If both slots are still busy
+     * (compositor hasn't finished the previous frame), skip this frame
+     * instead of overwriting a buffer that may be scanned out (which shows a
+     * half-drawn dock / blinking). */
+    int bi = -1;
+    for (int k = 0; k < 2; k++) {
+        int cand = (dock->buf_index + k) & 1;
+        if (!dock->buf_busy[cand]) {
+            bi = cand;
+            break;
+        }
+    }
+    if (bi < 0) return false;
+    dock->buf_index = bi ^ 1;
+    dock->buf_busy[bi] = true;
     cairo_surface_t *surf = cairo_image_surface_create_for_data(
         dock->shm_data[bi], CAIRO_FORMAT_ARGB32, pw, ph, stride);
     cairo_t *cr = cairo_create(surf);
@@ -947,6 +976,7 @@ void dock_render(Dock *dock) {
     wl_surface_attach(dock->surface, dock->buffers[bi], 0, 0);
     wl_surface_damage(dock->surface, 0, 0, w, h);
     wl_surface_commit(dock->surface);
+    return true;
 }
 
 /* ---------------- input ---------------- */
@@ -994,7 +1024,7 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (it->source == WD_ITEM_LAUNCHER) {
         items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
         items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
-        items[n++] = (WdCtxItem){"退出", WD_CTX_QUIT, true};
+        items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
         if (dock->menu->output != dock->output)
             dock->menu->output = dock->output;
         menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n,
@@ -1007,11 +1037,11 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (!it->running)
         items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
     else
-        items[n++] = (WdCtxItem){"关闭全部窗口", WD_CTX_CLOSE_ALL, true};
+        items[n++] = (WdCtxItem){"关闭软件", WD_CTX_CLOSE_ALL, true};
     items[n++] = pinned ? (WdCtxItem){"取消固定", WD_CTX_UNPIN, true}
                         : (WdCtxItem){"固定到 Dock", WD_CTX_PIN, true};
     items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
-    items[n++] = (WdCtxItem){"退出", WD_CTX_QUIT, true};
+    items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
 
     /* Show on this dock's monitor. */
     if (dock->menu->output != dock->output)

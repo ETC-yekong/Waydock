@@ -288,6 +288,10 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
                           wl_fixed_t sx, wl_fixed_t sy) {
     (void)data; (void)pointer;
     int x = wl_fixed_to_int(sx), y = wl_fixed_to_int(sy);
+    /* Reset the routing unless a known surface matches below (e.g. the menu
+     * dismiss backdrop is an unknown surface whose clicks must dismiss). */
+    g_pointer_target = 0;
+    g_dock = NULL;
     if (g_settings && settings_is_open(g_settings) &&
         surface == g_settings->surface) {
         g_pointer_target = 3;
@@ -319,7 +323,6 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
             return;
         }
     }
-    g_dock = NULL;
 }
 
 static void pointer_leave(void *data, struct wl_pointer *pointer,
@@ -614,15 +617,19 @@ int main(int argc, char **argv) {
 
         /* Advance animations and redraw docks that need it. */
         bool animating = false;
+        bool pending = false;
         for (int i = 0; i < g_dock_count; i++) {
             bool ticked = dock_tick(&g_docks[i]);
             if (ticked) animating = true;
             if (g_docks[i].dirty || ticked) {
-                dock_render(&g_docks[i]);
-                g_docks[i].dirty = false;
+                if (dock_render(&g_docks[i]))
+                    g_docks[i].dirty = false;
+                else
+                    g_docks[i].dirty = true; /* retry when a buffer frees */
             }
+            if (g_docks[i].dirty) pending = true;
         }
-        g_animating = animating;
+        g_animating = animating || pending;
 
         /* Hot reload: pick up config file edits. */
         if (cfg_changed()) cfg_hot_reload();
