@@ -268,15 +268,20 @@ void dock_rebuild_items(Dock *dock) {
     if (cfg->show_pinned) {
         for (int i = 0; i < cfg->pinned_count; i++) {
             WdApp *app = dock_parse_pinned(cfg->pinned[i]);
-            if (!app) continue;
             dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
             WdDockItem *it = &dock->items[dock->item_count++];
             memset(it, 0, sizeof(*it));
             it->app = app;
-            it->match_id = strdup(item_match_id(it));
+            /* Even when no .desktop file resolves, keep the pinned item
+             * visible (matching running windows by its raw id / icon name). */
+            const char *mid = item_match_id(it);
+            it->match_id = strdup(mid ? mid : cfg->pinned[i]);
             it->pin_entry = strdup(cfg->pinned[i]);
             it->source = WD_ITEM_PINNED;
-            it->icon = dock_load_icon(dock, app);
+            if (app)
+                it->icon = dock_load_icon(dock, app);
+            else
+                it->icon = dock_load_icon_by_app_id(dock, cfg->pinned[i]);
         }
     }
 
@@ -385,8 +390,10 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
 }
 
 void dock_destroy(Dock *dock) {
-    if (dock->buffer) wl_buffer_destroy(dock->buffer);
-    if (dock->shm_data) munmap(dock->shm_data, dock->shm_size);
+    for (int b = 0; b < 2; b++) {
+        if (dock->buffers[b]) wl_buffer_destroy(dock->buffers[b]);
+        if (dock->shm_data[b]) munmap(dock->shm_data[b], dock->shm_size);
+    }
     if (dock->layer_surface) zwlr_layer_surface_v1_destroy(dock->layer_surface);
     if (dock->surface) wl_surface_destroy(dock->surface);
 
@@ -882,48 +889,53 @@ void dock_render(Dock *dock) {
     int stride = pw * 4;
     size_t size = (size_t)stride * ph;
 
-    /* (Re)create the shm buffer when its dimensions change. Comparing only
+    /* (Re)create the shm buffers when their dimensions change. Comparing only
      * shm_size is not enough: switching between horizontal and vertical
      * layouts swaps width/height, which keeps the pixel count identical but
      * changes the stride and row count. Reusing the old buffer then renders
      * garbage (and keeps the old orientation). */
-    if (!dock->buffer || dock->shm_size != size ||
+    if (!dock->buffers[0] || !dock->buffers[1] || dock->shm_size != size ||
         dock->buf_pw != pw || dock->buf_ph != ph) {
-        if (dock->buffer) {
-            wl_buffer_destroy(dock->buffer);
-            dock->buffer = NULL;
+        for (int b = 0; b < 2; b++) {
+            if (dock->buffers[b]) {
+                wl_buffer_destroy(dock->buffers[b]);
+                dock->buffers[b] = NULL;
+            }
+            if (dock->shm_data[b]) {
+                munmap(dock->shm_data[b], dock->shm_size);
+                dock->shm_data[b] = NULL;
+            }
         }
-        if (dock->shm_data) {
-            munmap(dock->shm_data, dock->shm_size);
-            dock->shm_data = NULL;
-        }
-        dock->shm_size = 0;
-
-        int fd = create_shm_file(size);
-        if (fd < 0) {
-            fprintf(stderr, "waydock: failed to create shm file\n");
-            return;
-        }
-        void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (data == MAP_FAILED) {
-            fprintf(stderr, "waydock: mmap failed\n");
-            close(fd);
-            return;
-        }
-        struct wl_shm_pool *pool = wl_shm_create_pool(dock->wl->shm, fd, size);
-        dock->buffer = wl_shm_pool_create_buffer(
-            pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
-        wl_shm_pool_destroy(pool);
-        close(fd);
-
-        dock->shm_data = data;
         dock->shm_size = size;
+        for (int b = 0; b < 2; b++) {
+            int fd = create_shm_file(size);
+            if (fd < 0) {
+                fprintf(stderr, "waydock: failed to create shm file\n");
+                return;
+            }
+            void *data =
+                mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (data == MAP_FAILED) {
+                fprintf(stderr, "waydock: mmap failed\n");
+                close(fd);
+                return;
+            }
+            struct wl_shm_pool *pool = wl_shm_create_pool(dock->wl->shm, fd, size);
+            dock->buffers[b] = wl_shm_pool_create_buffer(
+                pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
+            wl_shm_pool_destroy(pool);
+            close(fd);
+            dock->shm_data[b] = data;
+        }
         dock->buf_pw = pw;
         dock->buf_ph = ph;
+        dock->buf_index = 0;
     }
 
+    int bi = dock->buf_index;
+    dock->buf_index ^= 1;
     cairo_surface_t *surf = cairo_image_surface_create_for_data(
-        dock->shm_data, CAIRO_FORMAT_ARGB32, pw, ph, stride);
+        dock->shm_data[bi], CAIRO_FORMAT_ARGB32, pw, ph, stride);
     cairo_t *cr = cairo_create(surf);
     /* Work in logical coordinates; the buffer is scale-times larger. */
     cairo_scale(cr, scale, scale);
@@ -932,7 +944,7 @@ void dock_render(Dock *dock) {
     cairo_surface_destroy(surf);
 
     wl_surface_set_buffer_scale(dock->surface, scale);
-    wl_surface_attach(dock->surface, dock->buffer, 0, 0);
+    wl_surface_attach(dock->surface, dock->buffers[bi], 0, 0);
     wl_surface_damage(dock->surface, 0, 0, w, h);
     wl_surface_commit(dock->surface);
 }

@@ -81,6 +81,7 @@ static void cfg_hot_reload(void) {
      * but it caches cfg too, so refresh it. Pointers into the old cfg values
      * (e.g. position) are only read transiently, so swapping is safe. */
     WaydockConfig *old = g_cfg;
+    if (fresh->pinned_count > 0) fresh->show_pinned = true;
     g_cfg = fresh;
 
     for (int i = 0; i < g_dock_count; i++) {
@@ -216,15 +217,32 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         if (it->match_id)
             toplevel_close_by_app_id(d->toplevels, it->match_id);
         break;
-    case WD_CTX_PIN:
-        if (entry && config_pin(g_cfg, entry) == 0) {
-            cfg_persist(g_cfg);
-            for (int i = 0; i < g_dock_count; i++) {
-                dock_rebuild_items(&g_docks[i]);
-                g_docks[i].dirty = true;
+    case WD_CTX_PIN: {
+        /* Prefer the resolved desktop id (reliable when re-parsed later),
+         * falling back to the raw match id. */
+        const char *pin_id = entry;
+        if (!it->pin_entry && it->app && it->app->id && *it->app->id)
+            pin_id = it->app->id;
+        if (pin_id) {
+            bool changed = (config_pin(g_cfg, pin_id) == 0);
+            /* Pinned apps must actually show on the dock, so enable the
+             * "show pinned apps" behavior together with pinning. This also
+             * covers re-pinning an entry that was already saved earlier. */
+            if (!g_cfg->show_pinned) {
+                g_cfg->show_pinned = true;
+                changed = true;
+            }
+            if (changed) {
+                cfg_persist(g_cfg);
+                for (int i = 0; i < g_dock_count; i++) {
+                    dock_rebuild_items(&g_docks[i]);
+                    g_docks[i].dirty = true;
+                }
+                if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
             }
         }
         break;
+    }
     case WD_CTX_UNPIN:
         if (entry && config_unpin(g_cfg, entry) == 0) {
             cfg_persist(g_cfg);
@@ -469,6 +487,11 @@ int main(int argc, char **argv) {
         else fprintf(stderr, "waydock: no config found; using defaults\n");
     }
     g_cfg = cfg;
+
+    /* Migration: pinned entries saved by earlier versions lived alongside
+     * "show pinned apps" defaulting to false, which made pinning appear to
+     * do nothing. Make existing pinned items visible right away. */
+    if (cfg->pinned_count > 0) cfg->show_pinned = true;
 
     /* Resolve the effective config file path so we can watch it for changes.
      * An explicitly-passed path is watched even if it does not exist yet. */

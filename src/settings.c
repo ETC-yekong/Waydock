@@ -1067,6 +1067,16 @@ static void paint_launcher_page(WdSettings *s, cairo_t *cr) {
     draw_button(cr, add->x, add->y, add->w, add->h, "添加启动项",
                 s->hover == WD_SK_BTN_L_ADD, true);
 
+    if (s->status[0]) {
+        if (s->status_ok)
+            cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.95, 0.50, 0.50, 1.0);
+        text_set_font(cr, 12.0, 0);
+        draw_text_clip(cr, left, det->y + det->h + 16, SETTINGS_CW, 12.0,
+                       s->status);
+    }
+
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_L_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_L_NEXT];
     draw_section(cr, left, prev->y + 18, "已有启动项");
@@ -1604,6 +1614,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         case WD_SK_TAB_BEHAVIOR: case WD_SK_TAB_BEAUTY:
         case WD_SK_TAB_LAUNCHER: case WD_SK_TAB_CONFIG:
             s->tab = wd - WD_SK_TAB_POS;
+            s->status[0] = '\0';
             s->hover = wd;
             settings_render(s);
             break;
@@ -1718,7 +1729,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             if (app_detect_command(s->l_cmd, dn, sizeof(dn), di, sizeof(di))) {
                 if (dn[0]) copy_str(s->l_name, sizeof(s->l_name), dn);
                 if (di[0]) copy_str(s->l_icon, sizeof(s->l_icon), di);
-                set_status(s, true, "已检测到名称与图标");
+                set_status(s, true, "已自动填入名称与图标");
             } else {
                 set_status(s, false, "请先填写命令");
             }
@@ -1726,7 +1737,11 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             break;
         }
         case WD_SK_BTN_L_ADD: {
-            if (!s->l_cmd[0]) break;
+            if (!s->l_cmd[0]) {
+                set_status(s, false, "请先填写命令");
+                settings_render(s);
+                break;
+            }
             char entry[WD_SETTINGS_CMD_MAX + 2 * WD_SETTINGS_NAME_MAX + 8];
             snprintf(entry, sizeof(entry), "%s|%s|%s", s->l_name, s->l_icon,
                      s->l_cmd);
@@ -1737,8 +1752,11 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                 s->l_cursor = 0;
                 s->launcher_edit_field = 0;
                 mark_edited(s);
+                set_status(s, true, "已添加启动项");
                 if (s->on_change)
                     s->on_change(s->on_change_userdata, false);
+            } else {
+                set_status(s, false, "该启动项已存在");
             }
             settings_render(s);
             break;
@@ -1820,6 +1838,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                     copy_str(entry, sizeof(entry), s->cfg->launchers[idx]);
                     if (config_launcher_remove(s->cfg, entry) == 0) {
                         mark_edited(s);
+                        set_status(s, true, "已删除启动项");
                         if (s->on_change)
                             s->on_change(s->on_change_userdata, false);
                         settings_render(s);
@@ -2048,9 +2067,14 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
         }
         char utf8[8];
         int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
+        /* xkb_keysym_to_utf8 returns the byte count including the trailing
+         * NUL terminator, so the real payload is nb - 1 bytes. */
+        int nbytes = nb > 0 ? nb - 1 : 0;
         char bad = s->export_editing ? '/' : '|';
-        if (nb == 1 && utf8[0] >= 0x20 && utf8[0] < 0x7f && utf8[0] != bad) {
-            if (text_insert(tbuf, tcap, tcur, utf8, 1)) settings_render(s);
+        if (nbytes == 1 && utf8[0] >= 0x20 && utf8[0] < 0x7f &&
+            utf8[0] != bad) {
+            if (text_insert(tbuf, tcap, tcur, utf8, (size_t)nbytes))
+                settings_render(s);
         }
         return;
     }
@@ -2110,11 +2134,13 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
 
         char utf8[8];
         int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
-        if (nb > 0) {
+        int nbytes = nb > 0 ? nb - 1 : 0;
+        if (nbytes > 0) {
             size_t nchars = 0;
-            for (int i = 0; i < nb; i++)
+            for (int i = 0; i < nbytes; i++)
                 if (((unsigned char)utf8[i] & 0xC0) != 0x80) nchars++;
-            if (edit_insert(s, utf8, nchars, (size_t)nb)) settings_render(s);
+            if (edit_insert(s, utf8, nchars, (size_t)nbytes))
+                settings_render(s);
         }
         return;
     }

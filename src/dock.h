@@ -50,11 +50,14 @@ typedef struct {
     bool configured;
     int width, height;      /* buffer size in physical px */
 
-    /* shm buffer */
-    struct wl_buffer *buffer;
-    void *shm_data;
-    size_t shm_size;
-    int buf_pw, buf_ph;     /* physical size of the current wl_buffer */
+    /* Double-buffered shm buffers: animations redraw every frame, so the
+     * compositor may still be reading the previous frame's buffer while we
+     * draw the next one. */
+    struct wl_buffer *buffers[2];
+    void *shm_data[2];
+    size_t shm_size;        /* per-buffer size */
+    int buf_pw, buf_ph;     /* physical size of the current buffers */
+    int buf_index;          /* slot to draw next */
 
     /* items */
     WdDockItem *items;
