@@ -36,6 +36,10 @@ static Dock *g_dock = NULL;
 /* Current live configuration (heap-allocated so hot reload can swap it). */
 static WaydockConfig *g_cfg = NULL;
 
+/* True while the settings dialog shows a live preview of its draft config on
+ * the docks (not yet applied/persisted). */
+static bool g_previewing = false;
+
 /* Config file we watch for changes (NULL = never / display-socket default). */
 static const char *g_config_path = NULL;
 static struct timespec g_config_mtime = {0};
@@ -88,6 +92,7 @@ static void cfg_hot_reload(void) {
          * dialog is open, keep its view of the config but re-point the cfg
          * pointer so edits apply to the new config. */
         settings_refresh_cfg(g_settings, fresh);
+        g_previewing = false; /* docks were just reloaded with `fresh` */
     }
     cfg_update_mtime();
     config_free(old);
@@ -139,18 +144,44 @@ static void cfg_persist(WaydockConfig *cfg) {
 }
 
 /* Settings-dialog callback: `apply` is true when the user pressed Apply.
- * Edits before that are staged in the dialog's draft copy and must NOT
- * affect the docks; only an applied config is persisted and rendered. */
+ * Edits before that are staged in the dialog's draft copy and previewed live
+ * on the docks (without touching the applied config or the config file).
+ * Only an applied draft is committed and persisted. */
 static void on_settings_change(void *userdata, bool apply) {
     (void)userdata;
     if (!g_cfg) return;
-    if (!apply) return;
+    if (!apply) {
+        /* Live preview of the staged edits. */
+        if (!g_settings || !g_settings->has_draft) return;
+        for (int i = 0; i < g_dock_count; i++) {
+            dock_reload(&g_docks[i], &g_settings->draft);
+            g_docks[i].dirty = true;
+            dock_render(&g_docks[i]);
+        }
+        g_previewing = true;
+        return;
+    }
     for (int i = 0; i < g_dock_count; i++) {
         dock_reload(&g_docks[i], g_cfg);
         g_docks[i].dirty = true;
         dock_render(&g_docks[i]);
     }
+    g_previewing = false;
     cfg_persist(g_cfg);
+}
+
+/* Closing the dialog without applying: restore the last applied config on
+ * every dock, dropping the live preview. Called while the draft is still
+ * valid (the docks currently point at it). */
+static void on_settings_close(void *userdata) {
+    (void)userdata;
+    if (!g_previewing || !g_cfg) return;
+    for (int i = 0; i < g_dock_count; i++) {
+        dock_reload(&g_docks[i], g_cfg);
+        g_docks[i].dirty = true;
+        dock_render(&g_docks[i]);
+    }
+    g_previewing = false;
 }
 
 static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
@@ -497,6 +528,7 @@ int main(int argc, char **argv) {
                                      wl.focused ? wl.focused : NULL);
     if (settings_ok) {
         settings_set_on_change(&settings, on_settings_change, NULL);
+        settings_set_on_close(&settings, on_settings_close, NULL);
         settings_set_config_path(&settings,
                                  g_config_path ? g_config_path
                                                : config_default_write_path());

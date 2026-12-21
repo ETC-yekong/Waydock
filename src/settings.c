@@ -85,6 +85,12 @@ static void set_status(WdSettings *s, bool ok, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* Any edit invalidates the "applied" confirmation and starts a preview. */
+static void mark_edited(WdSettings *s) {
+    s->apply_msg[0] = '\0';
+    s->dirty = true;
+}
+
 /* Bounded string copy (always NUL-terminated). */
 static void copy_str(char *dst, size_t n, const char *src) {
     if (n == 0) return;
@@ -318,12 +324,20 @@ void settings_set_on_change(WdSettings *s,
     s->on_change_userdata = userdata;
 }
 
+void settings_set_on_close(WdSettings *s, void (*cb)(void *userdata),
+                           void *userdata) {
+    s->on_close = cb;
+    s->on_close_userdata = userdata;
+}
+
 void settings_refresh_cfg(WdSettings *s, WaydockConfig *cfg) {
     s->live = cfg;
     if (s->visible && s->has_draft) {
         /* Refresh the staged values from the newly loaded config. */
         config_assign(&s->draft, cfg);
         s->cfg = &s->draft;
+        s->dirty = false;
+        s->apply_msg[0] = '\0';
     } else {
         s->cfg = cfg;
     }
@@ -455,6 +469,7 @@ static void browse_start(WdSettings *s, WdBrowseMode mode) {
 static void apply_draft(WdSettings *s) {
     if (!s->live || !s->has_draft) return;
     config_assign(s->live, &s->draft);
+    s->dirty = false;
     snprintf(s->apply_msg, sizeof(s->apply_msg), "%s", "已应用新配置");
     if (s->on_change) s->on_change(s->on_change_userdata, true);
 }
@@ -937,6 +952,13 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
         cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
         draw_text_clip(cr, SETTINGS_CX, SETTINGS_FOOTER_Y + 22,
                        apply->x - SETTINGS_CX - 12, 13.0, s->apply_msg);
+    } else if (s->dirty) {
+        /* Edits are being previewed live on the dock but not saved yet. */
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.95, 0.78, 0.45, 1.0);
+        draw_text_clip(cr, SETTINGS_CX, SETTINGS_FOOTER_Y + 22,
+                       apply->x - SETTINGS_CX - 12, 13.0,
+                       "预览中（未应用）");
     }
 
     switch (s->tab) {
@@ -1195,6 +1217,7 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->has_draft = true;
     s->cfg = &s->draft;
     s->apply_msg[0] = '\0';
+    s->dirty = false;
 
     s->width = w;
     s->height = h;
@@ -1233,6 +1256,9 @@ void settings_close(WdSettings *s) {
     s->browse_mode = WD_BROWSE_NONE;
     s->export_editing = false;
     settings_teardown_surface(s);
+    /* Notify the owner while the draft is still valid so it can drop any
+     * live preview and restore the applied config. */
+    if (s->on_close) s->on_close(s->on_close_userdata);
     /* Discard any edits that were not applied with the Apply button. */
     if (s->has_draft) {
         config_free(&s->draft);
@@ -1240,6 +1266,7 @@ void settings_close(WdSettings *s) {
     }
     s->cfg = s->live;
     s->apply_msg[0] = '\0';
+    s->dirty = false;
 }
 
 bool settings_is_open(const WdSettings *s) { return s->visible; }
@@ -1288,7 +1315,7 @@ void settings_handle_motion(WdSettings *s, int x, int y) {
         if (frac > 1) frac = 1;
         int v = lo + (int)(frac * (hi - lo) + 0.5);
         slider_set(s->cfg, (WdSettingWidgetKind)s->drag, v);
-        s->apply_msg[0] = '\0';
+        mark_edited(s);
         if (s->on_change) s->on_change(s->on_change_userdata, false);
         settings_render(s);
         return;
@@ -1334,7 +1361,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         if (!is_slider_kind(wd)) s->edit_kind = WD_SK_COUNT;
         /* Changing a value invalidates the "applied" confirmation. */
         if (kind >= WD_SK_POS_BOTTOM && kind <= WD_SK_TOGGLE_CLICK)
-            s->apply_msg[0] = '\0';
+            mark_edited(s);
 
         switch (kind) {
         case WD_SK_TAB_POS: case WD_SK_TAB_SIZE:
@@ -1539,7 +1566,7 @@ static void edit_commit(WdSettings *s) {
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
-    s->apply_msg[0] = '\0';
+    mark_edited(s);
     if (s->on_change) s->on_change(s->on_change_userdata, false);
     settings_render(s);
 }

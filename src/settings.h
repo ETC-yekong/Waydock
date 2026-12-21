@@ -132,6 +132,10 @@ typedef struct WdSettings {
     /* Footer confirmation shown after pressing "Apply" (cleared on edit). */
     char apply_msg[128];
 
+    /* True while the draft differs from the applied config: a live preview is
+     * being shown on the docks but nothing has been saved yet. */
+    bool dirty;
+
     /* In-dialog file browser state (import / export). */
     WdBrowseMode browse_mode;
     char browse_dir[WD_SETTINGS_PATH_MAX];
@@ -146,6 +150,10 @@ typedef struct WdSettings {
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);
     void *on_change_userdata;
+    /* Called right before the dialog closes (draft still valid) so the owner
+     * can drop any preview and restore the applied config. */
+    void (*on_close)(void *userdata);
+    void *on_close_userdata;
 } WdSettings;
 
 bool settings_init(WdSettings *s, WaylandState *wl, WaydockConfig *cfg,
@@ -160,6 +168,9 @@ bool settings_is_open(const WdSettings *s);
 void settings_set_on_change(WdSettings *s,
                             void (*cb)(void *userdata, bool apply),
                             void *userdata);
+void settings_set_on_close(WdSettings *s,
+                           void (*cb)(void *userdata),
+                           void *userdata);
 
 /* Re-point the dialog at a (hot-reloaded) config. */
 void settings_refresh_cfg(WdSettings *s, WaydockConfig *cfg);
