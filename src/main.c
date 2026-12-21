@@ -138,18 +138,19 @@ static void cfg_persist(WaydockConfig *cfg) {
     cfg_update_mtime();
 }
 
-/* Settings-dialog edit callback: `apply` is true when the user pressed
- * Apply (persist to disk); otherwise the change is live only. Either way
- * the docks must be relaid out to reflect the new values. */
+/* Settings-dialog callback: `apply` is true when the user pressed Apply.
+ * Edits before that are staged in the dialog's draft copy and must NOT
+ * affect the docks; only an applied config is persisted and rendered. */
 static void on_settings_change(void *userdata, bool apply) {
     (void)userdata;
     if (!g_cfg) return;
+    if (!apply) return;
     for (int i = 0; i < g_dock_count; i++) {
         dock_reload(&g_docks[i], g_cfg);
         g_docks[i].dirty = true;
         dock_render(&g_docks[i]);
     }
-    if (apply) cfg_persist(g_cfg);
+    cfg_persist(g_cfg);
 }
 
 static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {

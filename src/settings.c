@@ -292,6 +292,7 @@ bool settings_init(WdSettings *s, WaylandState *wl, WaydockConfig *cfg,
     memset(s, 0, sizeof(*s));
     s->wl = wl;
     s->cfg = cfg;
+    s->live = cfg;
     s->output = output;
     s->hover = -1;
     s->drag = -1;
@@ -302,6 +303,10 @@ bool settings_init(WdSettings *s, WaylandState *wl, WaydockConfig *cfg,
 }
 
 void settings_destroy(WdSettings *s) {
+    if (s->has_draft) {
+        config_free(&s->draft);
+        s->has_draft = false;
+    }
     settings_teardown_surface(s);
     memset(s, 0, sizeof(*s));
 }
@@ -314,7 +319,14 @@ void settings_set_on_change(WdSettings *s,
 }
 
 void settings_refresh_cfg(WdSettings *s, WaydockConfig *cfg) {
-    s->cfg = cfg;
+    s->live = cfg;
+    if (s->visible && s->has_draft) {
+        /* Refresh the staged values from the newly loaded config. */
+        config_assign(&s->draft, cfg);
+        s->cfg = &s->draft;
+    } else {
+        s->cfg = cfg;
+    }
 }
 
 void settings_set_config_path(WdSettings *s, const char *path) {
@@ -438,6 +450,15 @@ static void browse_start(WdSettings *s, WdBrowseMode mode) {
 
 /* ---------------- config actions ---------------- */
 
+/* Commit the staged draft into the live config and let the owner persist it
+ * and refresh the docks. */
+static void apply_draft(WdSettings *s) {
+    if (!s->live || !s->has_draft) return;
+    config_assign(s->live, &s->draft);
+    snprintf(s->apply_msg, sizeof(s->apply_msg), "%s", "已应用新配置");
+    if (s->on_change) s->on_change(s->on_change_userdata, true);
+}
+
 /* Parse `path` and, on success, swap its contents into the live config and
  * persist it (apply=true). */
 static bool do_import(WdSettings *s, const char *path) {
@@ -462,7 +483,7 @@ static bool do_import(WdSettings *s, const char *path) {
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
     set_status(s, true, "已导入配置：%s", path);
-    if (s->on_change) s->on_change(s->on_change_userdata, true);
+    apply_draft(s);
     return true;
 }
 
@@ -910,6 +931,14 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     draw_button(cr, close->x, close->y, close->w, close->h, "关闭",
                 s->hover == WD_SK_BTN_CLOSE, false);
 
+    /* Global confirmation shown after pressing "Apply" (any tab). */
+    if (s->apply_msg[0]) {
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
+        draw_text_clip(cr, SETTINGS_CX, SETTINGS_FOOTER_Y + 22,
+                       apply->x - SETTINGS_CX - 12, 13.0, s->apply_msg);
+    }
+
     switch (s->tab) {
     case TAB_POS:      paint_pos_page(s, cr); break;
     case TAB_SIZE:     paint_size_page(s, cr); break;
@@ -1159,6 +1188,14 @@ void settings_open(WdSettings *s, WdOutput *output) {
     settings_teardown_surface(s);
     if (!settings_create_surface(s)) return;
 
+    /* Edits are staged on a copy; the applied config stays untouched until
+     * the user presses "Apply". Closing without applying discards the copy. */
+    if (s->has_draft) config_free(&s->draft);
+    config_copy(&s->draft, s->live ? s->live : s->cfg);
+    s->has_draft = true;
+    s->cfg = &s->draft;
+    s->apply_msg[0] = '\0';
+
     s->width = w;
     s->height = h;
     s->hover = -1;
@@ -1196,6 +1233,13 @@ void settings_close(WdSettings *s) {
     s->browse_mode = WD_BROWSE_NONE;
     s->export_editing = false;
     settings_teardown_surface(s);
+    /* Discard any edits that were not applied with the Apply button. */
+    if (s->has_draft) {
+        config_free(&s->draft);
+        s->has_draft = false;
+    }
+    s->cfg = s->live;
+    s->apply_msg[0] = '\0';
 }
 
 bool settings_is_open(const WdSettings *s) { return s->visible; }
@@ -1244,6 +1288,7 @@ void settings_handle_motion(WdSettings *s, int x, int y) {
         if (frac > 1) frac = 1;
         int v = lo + (int)(frac * (hi - lo) + 0.5);
         slider_set(s->cfg, (WdSettingWidgetKind)s->drag, v);
+        s->apply_msg[0] = '\0';
         if (s->on_change) s->on_change(s->on_change_userdata, false);
         settings_render(s);
         return;
@@ -1287,6 +1332,9 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         /* Leave any field edit unless the click targets that field. */
         if (kind != WD_SK_BROWSE_NAME) s->export_editing = false;
         if (!is_slider_kind(wd)) s->edit_kind = WD_SK_COUNT;
+        /* Changing a value invalidates the "applied" confirmation. */
+        if (kind >= WD_SK_POS_BOTTOM && kind <= WD_SK_TOGGLE_CLICK)
+            s->apply_msg[0] = '\0';
 
         switch (kind) {
         case WD_SK_TAB_POS: case WD_SK_TAB_SIZE:
@@ -1359,8 +1407,8 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             settings_render(s);
             break;
         case WD_SK_BTN_APPLY:
-            if (s->on_change) s->on_change(s->on_change_userdata, true);
-            set_status(s, true, "已应用到配置文件");
+            apply_draft(s);
+            set_status(s, true, "配置已应用并保存");
             settings_render(s);
             break;
         case WD_SK_BTN_CLOSE:
@@ -1491,6 +1539,7 @@ static void edit_commit(WdSettings *s) {
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
+    s->apply_msg[0] = '\0';
     if (s->on_change) s->on_change(s->on_change_userdata, false);
     settings_render(s);
 }

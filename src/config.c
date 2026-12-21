@@ -295,6 +295,34 @@ void config_free(WaydockConfig *cfg) {
     config_set_defaults(cfg);
 }
 
+void config_copy(WaydockConfig *dst, const WaydockConfig *src) {
+    if (dst == src) return;
+    *dst = *src;
+    dst->icon_theme = src->icon_theme ? strdup(src->icon_theme) : NULL;
+    dst->output = src->output ? strdup(src->output) : NULL;
+    dst->background_image =
+        src->background_image ? strdup(src->background_image) : NULL;
+    dst->pinned = NULL;
+    dst->pinned_count = 0;
+    if (src->pinned_count > 0) {
+        dst->pinned = calloc((size_t)src->pinned_count, sizeof(char *));
+        if (dst->pinned) {
+            dst->pinned_count = src->pinned_count;
+            for (int i = 0; i < src->pinned_count; i++)
+                dst->pinned[i] =
+                    src->pinned[i] ? strdup(src->pinned[i]) : NULL;
+        }
+    }
+}
+
+void config_assign(WaydockConfig *dst, const WaydockConfig *src) {
+    if (dst == src) return;
+    WaydockConfig tmp;
+    config_copy(&tmp, src);
+    config_free(dst);
+    *dst = tmp;
+}
+
 /* ---- runtime pinned-list editing (right-click context menu) ---- */
 
 int config_pin(WaydockConfig *cfg, const char *entry) {

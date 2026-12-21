@@ -93,6 +93,14 @@ const char *config_default_write_path(void);
 /* Free everything owned by cfg and reset it to defaults. */
 void config_free(WaydockConfig *cfg);
 
+/* Deep-copy `src` into `dst`. `dst` is overwritten (it must not hold
+ * allocations that need freeing). */
+void config_copy(WaydockConfig *dst, const WaydockConfig *src);
+
+/* Replace the contents of `dst` with a deep copy of `src`, freeing `dst`'s
+ * previous allocations. */
+void config_assign(WaydockConfig *dst, const WaydockConfig *src);
+
 /* Fill cfg with built-in defaults. */
 void config_set_defaults(WaydockConfig *cfg);
 

@@ -85,7 +85,10 @@ typedef enum {
 
 typedef struct WdSettings {
     WaylandState *wl;
-    WaydockConfig *cfg;
+    WaydockConfig *cfg;     /* config being displayed/edited (draft while open) */
+    WaydockConfig *live;    /* applied config (owned by main) */
+    WaydockConfig draft;    /* staged edits; discarded when not applied */
+    bool has_draft;
     WdOutput *output;       /* monitor the dialog is shown on */
 
     struct wl_surface *surface;
@@ -125,6 +128,9 @@ typedef struct WdSettings {
     /* Last action result, shown on the config page / in the browser. */
     char status[512];
     bool status_ok;
+
+    /* Footer confirmation shown after pressing "Apply" (cleared on edit). */
+    char apply_msg[128];
 
     /* In-dialog file browser state (import / export). */
     WdBrowseMode browse_mode;
