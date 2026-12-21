@@ -235,6 +235,15 @@ static void dock_apply_size(Dock *dock) {
     zwlr_layer_surface_v1_set_size(dock->layer_surface,
                                    (uint32_t)dock->width,
                                    (uint32_t)dock->height);
+    /* Reserve the dock's thickness so the compositor pushes tiled windows out
+     * of the way instead of letting the dock cover them. The compositor adds
+     * the margin itself (the exclusive zone includes the margin), so only
+     * the surface thickness is passed. */
+    WaydockConfig *cfg = dock->cfg;
+    bool horiz = (cfg->position == WD_POS_BOTTOM ||
+                  cfg->position == WD_POS_TOP);
+    int zone = horiz ? dock->height : dock->width;
+    zwlr_layer_surface_v1_set_exclusive_zone(dock->layer_surface, zone);
 }
 
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
@@ -264,7 +273,6 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
     zwlr_layer_surface_v1_set_anchor(dock->layer_surface,
                                      wayland_anchor_value(cfg->position,
                                                           cfg->alignment));
-    zwlr_layer_surface_v1_set_exclusive_zone(dock->layer_surface, 0);
     zwlr_layer_surface_v1_set_margin(dock->layer_surface, cfg->margin,
                                      cfg->margin, cfg->margin, cfg->margin);
 

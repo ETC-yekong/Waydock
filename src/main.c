@@ -98,14 +98,43 @@ static void cfg_hot_reload(void) {
 
 /* Persist the current cfg to the watched config file, then re-arm the mtime
  * so the main loop's change detector does not immediately reload. */
+static char g_cfg_path_buf[1024];
+
+/* Create parent directories of `path` (best effort, like mkdir -p). */
+static void mkdir_parents(const char *path) {
+    char buf[1024];
+    snprintf(buf, sizeof(buf), "%s", path);
+    char *slash = strrchr(buf, '/');
+    if (!slash || slash == buf) return;
+    *slash = '\0';
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(buf, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(buf, 0755);
+}
+
 static void cfg_persist(WaydockConfig *cfg) {
-    if (!g_config_path) {
-        fprintf(stderr, "waydock: no config file to persist to\n");
+    const char *path = g_config_path;
+    if (!path) {
+        /* No config file existed at startup (defaults were used): write to
+         * the XDG default location and start watching it from now on. */
+        snprintf(g_cfg_path_buf, sizeof(g_cfg_path_buf), "%s",
+                 config_default_write_path());
+        path = g_cfg_path_buf;
+    }
+    mkdir_parents(path);
+    if (config_save(cfg, path) != 0) {
+        fprintf(stderr, "waydock: failed to write config to %s\n", path);
         return;
     }
-    if (config_save(cfg, g_config_path) != 0)
-        fprintf(stderr, "waydock: failed to write config to %s\n",
-                g_config_path);
+    if (g_config_path != path) {
+        g_config_path = g_cfg_path_buf;
+        if (g_settings) settings_set_config_path(g_settings, g_config_path);
+    }
     cfg_update_mtime();
 }
 
@@ -467,6 +496,9 @@ int main(int argc, char **argv) {
                                      wl.focused ? wl.focused : NULL);
     if (settings_ok) {
         settings_set_on_change(&settings, on_settings_change, NULL);
+        settings_set_config_path(&settings,
+                                 g_config_path ? g_config_path
+                                               : config_default_write_path());
         g_settings = &settings;
         /* Route keyboard events from the wl_keyboard listener to the
          * settings dialog (numeric entry boxes). The compositor gives this

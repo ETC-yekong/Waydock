@@ -1,12 +1,19 @@
 #define _GNU_SOURCE
 #include "settings.h"
 
+#include <dirent.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -16,20 +23,32 @@
 #include "text.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
-#define SETTINGS_W     320
-#define SETTINGS_ROW_H 30
-#define SETTINGS_PAD   16
-#define SETTINGS_TITLE_H 40
-#define SETTINGS_SECTION_H 26
-#define SETTINGS_MIN_W 280
-#define SETTINGS_MAX_W 420
-#define SETTINGS_BTN_H 32
+#define SETTINGS_W 680
+#define SETTINGS_H 480
+#define SETTINGS_SIDEBAR_W 150
+#define SETTINGS_TAB_X 10
+#define SETTINGS_TAB_W 130
+#define SETTINGS_TAB_H 36
+#define SETTINGS_TAB_Y0 60
+#define SETTINGS_TAB_STEP 44
+#define SETTINGS_CX (SETTINGS_SIDEBAR_W + 20)
+#define SETTINGS_CW (SETTINGS_W - SETTINGS_CX - 20)
+#define SETTINGS_FOOTER_Y (SETTINGS_H - 16 - 34)
+#define SETTINGS_FOOTER_BTN_W 100
+#define SETTINGS_FOOTER_BTN_H 34
+#define SETTINGS_SECTION_BASELINE 56
+
+#define TAB_POS 0
+#define TAB_SIZE 1
+#define TAB_BEHAVIOR 2
+#define TAB_CONFIG 3
 
 /* Max characters in the numeric entry box. */
 #define SETTINGS_EDIT_MAX 6
 
 /* Forward declarations (layer configure callback re-renders). */
 static void settings_render(WdSettings *s);
+static void settings_layout(WdSettings *s);
 
 /* ---------------- shm helper (mirrors menu.c) ---------------- */
 static int settings_shm_file(size_t size) {
@@ -54,6 +73,151 @@ static int settings_shm_file(size_t size) {
 static int settings_scale(const WdSettings *s) {
     if (s->output) return s->output->scale > 0 ? s->output->scale : 1;
     return s->wl->output_scale > 0 ? s->wl->output_scale : 1;
+}
+
+/* ---------------- small helpers ---------------- */
+
+static void set_status(WdSettings *s, bool ok, const char *fmt, ...) {
+    s->status_ok = ok;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s->status, sizeof(s->status), fmt, ap);
+    va_end(ap);
+}
+
+/* Bounded string copy (always NUL-terminated). */
+static void copy_str(char *dst, size_t n, const char *src) {
+    if (n == 0) return;
+    size_t len = strlen(src);
+    if (len >= n) len = n - 1;
+    memcpy(dst, src, len);
+    dst[len] = '\0';
+}
+
+/* Join a + "/" + b into out, truncating safely. */
+static void path_join(char *out, size_t n, const char *a, const char *b) {
+    if (n == 0) return;
+    size_t la = strlen(a);
+    if (la >= n) {
+        copy_str(out, n, a);
+        return;
+    }
+    memcpy(out, a, la);
+    size_t pos = la;
+    if (pos + 1 < n) out[pos++] = '/';
+    size_t lb = strlen(b);
+    if (pos + lb >= n) lb = n - 1 - pos;
+    memcpy(out + pos, b, lb);
+    out[pos + lb] = '\0';
+}
+
+static void rounded_rect(cairo_t *cr, double x, double y, double w, double h,
+                         double r) {
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI_2, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI_2);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI_2, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI_2);
+    cairo_close_path(cr);
+}
+
+/* Draw `str` clipped to max_w (in logical px), truncating at the end with
+ * ".." if needed. The caller must have set the cr font (family/size/weight)
+ * matching `size` (used for measuring). */
+static void draw_text_clip(cairo_t *cr, double x, double y, double max_w,
+                           double size, const char *str) {
+    if (max_w <= 4) return;
+    if (text_width(size, str) <= max_w) {
+        text_draw(cr, x, y, str);
+        return;
+    }
+    char buf[1024];
+    size_t n = strlen(str);
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memcpy(buf, str, n);
+    buf[n] = '\0';
+    size_t len = n;
+    while (len > 0) {
+        /* Drop one UTF-8 codepoint from the end. */
+        do {
+            len--;
+        } while (len > 0 && ((unsigned char)buf[len] & 0xC0) == 0x80);
+        buf[len] = '\0';
+        char tmp[1030];
+        snprintf(tmp, sizeof(tmp), "%s..", buf);
+        if (text_width(size, tmp) <= max_w) {
+            text_draw(cr, x, y, tmp);
+            return;
+        }
+    }
+    text_draw(cr, x, y, "..");
+}
+
+/* Draw a long path keeping its tail: "..last/segments". */
+static void draw_path_tail(cairo_t *cr, double x, double y, double max_w,
+                           double size, const char *path) {
+    if (text_width(size, path) <= max_w) {
+        text_draw(cr, x, y, path);
+        return;
+    }
+    size_t n = strlen(path);
+    size_t start = 0;
+    while (start < n) {
+        do {
+            start++;
+        } while (start < n &&
+                 ((unsigned char)path[start] & 0xC0) == 0x80);
+        char tmp[1100];
+        snprintf(tmp, sizeof(tmp), "..%s", path + start);
+        if (text_width(size, tmp) <= max_w) {
+            text_draw(cr, x, y, tmp);
+            return;
+        }
+    }
+    text_draw(cr, x, y, "..");
+}
+
+static void make_abs(const char *in, char *out, size_t n) {
+    char rp[PATH_MAX];
+    if (realpath(in, rp)) {
+        copy_str(out, n, rp);
+        return;
+    }
+    if (in[0] == '/') {
+        copy_str(out, n, in);
+        return;
+    }
+    char cwd[PATH_MAX];
+    if (getcwd(cwd, sizeof(cwd)))
+        path_join(out, n, cwd, in);
+    else
+        copy_str(out, n, in);
+}
+
+/* Open a path in the desktop's file manager (best effort). Double-forks so
+ * the dialog does not leave a zombie behind. */
+static void spawn_open(const char *target) {
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        setsid();
+        pid_t p2 = fork();
+        if (p2 != 0) _exit(0);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) close(devnull);
+        }
+        execlp("xdg-open", "xdg-open", target, (char *)NULL);
+        execlp("gio", "gio", "open", target, (char *)NULL);
+        _exit(127);
+    }
+    int st;
+    waitpid(pid, &st, 0);
 }
 
 /* ---------------- layer surface events ---------------- */
@@ -131,6 +295,9 @@ bool settings_init(WdSettings *s, WaylandState *wl, WaydockConfig *cfg,
     s->output = output;
     s->hover = -1;
     s->drag = -1;
+    s->browse_selected = -1;
+    snprintf(s->config_path, sizeof(s->config_path), "%s",
+             config_default_write_path());
     return true;
 }
 
@@ -150,77 +317,275 @@ void settings_refresh_cfg(WdSettings *s, WaydockConfig *cfg) {
     s->cfg = cfg;
 }
 
+void settings_set_config_path(WdSettings *s, const char *path) {
+    if (!path) path = "";
+    snprintf(s->config_path, sizeof(s->config_path), "%s", path);
+}
+
+/* ---------------- file browser helpers ---------------- */
+
+static int browse_cmp(const void *a, const void *b) {
+    const WdSettingsBrowseEntry *ea = a;
+    const WdSettingsBrowseEntry *eb = b;
+    if (ea->is_dir != eb->is_dir) return ea->is_dir ? -1 : 1;
+    return strcasecmp(ea->name, eb->name);
+}
+
+static void browse_load(WdSettings *s) {
+    s->browse_count = 0;
+    s->browse_selected = -1;
+    s->browse_scroll = 0;
+    s->export_editing = false;
+
+    DIR *d = opendir(s->browse_dir);
+    if (!d) {
+        set_status(s, false, "错误：无法打开目录 %s", s->browse_dir);
+        return;
+    }
+    struct dirent *de;
+    while ((de = readdir(d)) &&
+           s->browse_count < WD_SETTINGS_BROWSE_MAX) {
+        if (de->d_name[0] == '.') continue;
+        if (strlen(de->d_name) >= WD_SETTINGS_NAME_MAX) continue;
+        char full[WD_SETTINGS_PATH_MAX + WD_SETTINGS_NAME_MAX];
+        snprintf(full, sizeof(full), "%s/%s", s->browse_dir, de->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        bool is_dir = S_ISDIR(st.st_mode);
+        if (!is_dir) {
+            /* Only show .conf files so the list stays short. */
+            const char *dot = strrchr(de->d_name, '.');
+            if (!dot || strcasecmp(dot, ".conf") != 0) continue;
+        }
+        WdSettingsBrowseEntry *e = &s->browse_entries[s->browse_count++];
+        snprintf(e->name, sizeof(e->name), "%s", de->d_name);
+        e->is_dir = is_dir;
+    }
+    closedir(d);
+    qsort(s->browse_entries, (size_t)s->browse_count,
+          sizeof(s->browse_entries[0]), browse_cmp);
+}
+
+static void browse_enter_dir(WdSettings *s, const char *name) {
+    char next[WD_SETTINGS_PATH_MAX + WD_SETTINGS_NAME_MAX];
+    if (strcmp(s->browse_dir, "/") == 0)
+        snprintf(next, sizeof(next), "/%s", name);
+    else
+        path_join(next, sizeof(next), s->browse_dir, name);
+    char rp[PATH_MAX];
+    if (realpath(next, rp))
+        copy_str(next, sizeof(next), rp);
+    copy_str(s->browse_dir, sizeof(s->browse_dir), next);
+    s->status[0] = '\0';
+    browse_load(s);
+}
+
+static void browse_go_up(WdSettings *s) {
+    if (strcmp(s->browse_dir, "/") == 0) return;
+    char *slash = strrchr(s->browse_dir, '/');
+    if (!slash) return;
+    if (slash == s->browse_dir)
+        slash[1] = '\0';
+    else
+        *slash = '\0';
+    s->status[0] = '\0';
+    browse_load(s);
+}
+
+static void browse_close(WdSettings *s) {
+    s->browse_mode = WD_BROWSE_NONE;
+    s->browse_count = 0;
+    s->browse_selected = -1;
+    s->browse_scroll = 0;
+    s->export_editing = false;
+}
+
+static void browse_start(WdSettings *s, WdBrowseMode mode) {
+    s->browse_mode = mode;
+    s->edit_kind = WD_SK_COUNT;
+    s->edit_cursor = 0;
+    s->edit_buf[0] = '\0';
+    s->drag = -1;
+    s->status[0] = '\0';
+
+    const char *cp = s->config_path[0] ? s->config_path
+                                       : config_default_write_path();
+    char abs[WD_SETTINGS_PATH_MAX];
+    make_abs(cp, abs, sizeof(abs));
+    char dir[WD_SETTINGS_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", abs);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        if (slash == dir) slash[1] = '\0';
+        else *slash = '\0';
+    } else {
+        const char *home = getenv("HOME");
+        snprintf(dir, sizeof(dir), "%s", home && *home ? home : "/");
+    }
+    if (access(dir, R_OK | X_OK) != 0) {
+        const char *home = getenv("HOME");
+        snprintf(dir, sizeof(dir), "%s", home && *home ? home : "/");
+    }
+    if (access(dir, R_OK | X_OK) != 0) snprintf(dir, sizeof(dir), "/");
+    snprintf(s->browse_dir, sizeof(s->browse_dir), "%s", dir);
+
+    if (mode == WD_BROWSE_EXPORT) {
+        snprintf(s->export_name, sizeof(s->export_name), "waydock.conf");
+        s->export_cursor = (int)strlen(s->export_name);
+    }
+    browse_load(s);
+}
+
+/* ---------------- config actions ---------------- */
+
+/* Parse `path` and, on success, swap its contents into the live config and
+ * persist it (apply=true). */
+static bool do_import(WdSettings *s, const char *path) {
+    WaydockConfig *fresh = calloc(1, sizeof(*fresh));
+    if (!fresh) {
+        set_status(s, false, "错误：内存不足");
+        return false;
+    }
+    config_set_defaults(fresh);
+    const char *err = NULL;
+    if (!config_load(fresh, path, &err)) {
+        set_status(s, false, "导入失败：%s", err ? err : "无法读取配置文件");
+        config_free(fresh);
+        free(fresh);
+        return false;
+    }
+    WaydockConfig old = *s->cfg;
+    *s->cfg = *fresh;
+    free(fresh);
+    config_free(&old);
+    s->edit_kind = WD_SK_COUNT;
+    s->edit_cursor = 0;
+    s->edit_buf[0] = '\0';
+    set_status(s, true, "已导入配置：%s", path);
+    if (s->on_change) s->on_change(s->on_change_userdata, true);
+    return true;
+}
+
+static bool do_export(WdSettings *s) {
+    if (!s->export_name[0]) {
+        set_status(s, false, "错误：请输入文件名");
+        return false;
+    }
+    if (strchr(s->export_name, '/')) {
+        set_status(s, false, "错误：文件名不能包含 '/'");
+        return false;
+    }
+    char dest[WD_SETTINGS_PATH_MAX + WD_SETTINGS_NAME_MAX];
+    if (strcmp(s->browse_dir, "/") == 0)
+        snprintf(dest, sizeof(dest), "/%s", s->export_name);
+    else
+        snprintf(dest, sizeof(dest), "%s/%s", s->browse_dir, s->export_name);
+    if (config_save(s->cfg, dest) != 0) {
+        set_status(s, false, "导出失败：无法写入 %s", dest);
+        return false;
+    }
+    set_status(s, true, "已导出到 %s", dest);
+    return true;
+}
+
+static void do_open_location(WdSettings *s) {
+    const char *cp = s->config_path[0] ? s->config_path
+                                       : config_default_write_path();
+    char abs[WD_SETTINGS_PATH_MAX];
+    make_abs(cp, abs, sizeof(abs));
+    char dir[WD_SETTINGS_PATH_MAX];
+    snprintf(dir, sizeof(dir), "%s", abs);
+    char *slash = strrchr(dir, '/');
+    if (slash) {
+        if (slash == dir) slash[1] = '\0';
+        else *slash = '\0';
+    } else {
+        snprintf(dir, sizeof(dir), ".");
+    }
+    set_status(s, true, "配置文件：%s", abs);
+    if (access(dir, F_OK) == 0) spawn_open(dir);
+}
+
 /* ---------------- layout ---------------- */
 
-/* Compute the widget rectangles for the current dialog height. Returns the
- * total height (logical px). */
-static int settings_layout(WdSettings *s, int w) {
-    if (w <= 0) w = SETTINGS_W;
-    int y = SETTINGS_PAD;
+static void set_widget(WdSettings *s, WdSettingWidgetKind k, int x, int y,
+                       int w, int h) {
+    WdSettingWidget *wd = &s->widgets[k];
+    wd->x = x;
+    wd->y = y;
+    wd->w = w;
+    wd->h = h;
+    wd->kind = k;
+}
 
-    /* Title. */
-    y += SETTINGS_TITLE_H;
+/* Recompute all widget rectangles for the current view/tab. Rectangles of
+ * widgets not present in the current view remain all-zero (w=0, h=0) so
+ * hit testing ignores them. */
+static void settings_layout(WdSettings *s) {
+    memset(s->widgets, 0, sizeof(s->widgets));
 
-    /* Position section. */
-    y += SETTINGS_SECTION_H;
-    int radio_w = (w - SETTINGS_PAD * 2 - 3 * 8) / 4;
-    for (int i = 0; i < 4; i++) {
-        s->widgets[WD_SK_POS_BOTTOM + i].x = SETTINGS_PAD + i * (radio_w + 8);
-        s->widgets[WD_SK_POS_BOTTOM + i].y = y;
-        s->widgets[WD_SK_POS_BOTTOM + i].w = radio_w;
-        s->widgets[WD_SK_POS_BOTTOM + i].h = SETTINGS_ROW_H;
-    }
-    y += SETTINGS_ROW_H;
-
-    /* Alignment section. */
-    y += SETTINGS_SECTION_H;
-    radio_w = (w - SETTINGS_PAD * 2 - 2 * 8) / 3;
-    for (int i = 0; i < 3; i++) {
-        s->widgets[WD_SK_ALIGN_CENTER + i].x = SETTINGS_PAD + i * (radio_w + 8);
-        s->widgets[WD_SK_ALIGN_CENTER + i].y = y;
-        s->widgets[WD_SK_ALIGN_CENTER + i].w = radio_w;
-        s->widgets[WD_SK_ALIGN_CENTER + i].h = SETTINGS_ROW_H;
-    }
-    y += SETTINGS_ROW_H;
-
-    /* Sliders: label row + track. */
-    const int sliders[4] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
-                             WD_SK_SLIDER_MARGIN, WD_SK_SLIDER_PADDING };
-    for (int i = 0; i < 4; i++) {
-        y += SETTINGS_SECTION_H; /* label */
-        s->widgets[sliders[i]].x = SETTINGS_PAD;
-        s->widgets[sliders[i]].y = y;
-        s->widgets[sliders[i]].w = w - SETTINGS_PAD * 2;
-        s->widgets[sliders[i]].h = SETTINGS_ROW_H;
-        y += SETTINGS_ROW_H;
+    if (s->browse_mode != WD_BROWSE_NONE) {
+        set_widget(s, WD_SK_BTN_BROWSE_UP, SETTINGS_W - 16 - 120, 52, 120, 32);
+        for (int r = 0; r < WD_SETTINGS_BROWSE_ROWS; r++)
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_BROWSE_ROW_BASE + r),
+                       16, 96 + r * 32, 580, 30);
+        set_widget(s, WD_SK_BTN_BROWSE_PREV, 604, 96, 60, 30);
+        set_widget(s, WD_SK_BTN_BROWSE_NEXT, 604, 130, 60, 30);
+        if (s->browse_mode == WD_BROWSE_EXPORT)
+            set_widget(s, WD_SK_BROWSE_NAME, 84, 392, 360, 30);
+        set_widget(s, WD_SK_BTN_BROWSE_OK, SETTINGS_W - 16 - 100 - 8 - 100,
+                   SETTINGS_FOOTER_Y, 100, 34);
+        set_widget(s, WD_SK_BTN_BROWSE_CANCEL, SETTINGS_W - 16 - 100,
+                   SETTINGS_FOOTER_Y, 100, 34);
+        return;
     }
 
-    /* Toggles. */
-    y += SETTINGS_SECTION_H;
-    const int toggles[4] = { WD_SK_TOGGLE_PINNED, WD_SK_TOGGLE_RUNNING,
-                             WD_SK_TOGGLE_COUNT, WD_SK_TOGGLE_CLICK };
-    for (int i = 0; i < 4; i++) {
-        s->widgets[toggles[i]].x = SETTINGS_PAD;
-        s->widgets[toggles[i]].y = y;
-        s->widgets[toggles[i]].w = w - SETTINGS_PAD * 2;
-        s->widgets[toggles[i]].h = SETTINGS_ROW_H;
-        y += SETTINGS_ROW_H;
+    for (int i = 0; i < 4; i++)
+        set_widget(s, (WdSettingWidgetKind)(WD_SK_TAB_POS + i),
+                   SETTINGS_TAB_X, SETTINGS_TAB_Y0 + i * SETTINGS_TAB_STEP,
+                   SETTINGS_TAB_W, SETTINGS_TAB_H);
+
+    set_widget(s, WD_SK_BTN_APPLY, SETTINGS_W - 16 - 100 - 8 - 100,
+               SETTINGS_FOOTER_Y, 100, 34);
+    set_widget(s, WD_SK_BTN_CLOSE, SETTINGS_W - 16 - 100,
+               SETTINGS_FOOTER_Y, 100, 34);
+
+    int x = SETTINGS_CX, cw = SETTINGS_CW;
+    if (s->tab == TAB_POS) {
+        int y = 70;
+        int rw = (cw - 3 * 8) / 4;
+        for (int i = 0; i < 4; i++)
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_POS_BOTTOM + i),
+                       x + i * (rw + 8), y, rw, 32);
+        y += 32 + 34;
+        int rw3 = (cw - 2 * 8) / 3;
+        for (int i = 0; i < 3; i++)
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_ALIGN_CENTER + i),
+                       x + i * (rw3 + 8), y, rw3, 32);
+        y += 32 + 30;
+        set_widget(s, WD_SK_SLIDER_MARGIN, x, y, cw, 48);
+    } else if (s->tab == TAB_SIZE) {
+        int y = 70;
+        set_widget(s, WD_SK_SLIDER_THICKNESS, x, y, cw, 48);
+        y += 48 + 12;
+        set_widget(s, WD_SK_SLIDER_ICON, x, y, cw, 48);
+        y += 48 + 12;
+        set_widget(s, WD_SK_SLIDER_PADDING, x, y, cw, 48);
+    } else if (s->tab == TAB_BEHAVIOR) {
+        int y = 70;
+        for (int i = 0; i < 4; i++) {
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_TOGGLE_PINNED + i),
+                       x, y, cw, 34);
+            y += 34 + 6;
+        }
+    } else {
+        int y = 70;
+        set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, y, 240, 34);
+        y += 34 + 10;
+        set_widget(s, WD_SK_BTN_IMPORT, x, y, 240, 34);
+        y += 34 + 10;
+        set_widget(s, WD_SK_BTN_EXPORT, x, y, 240, 34);
     }
-
-    /* Buttons. */
-    y += SETTINGS_PAD;
-    int btn_w = (w - SETTINGS_PAD * 3) / 2;
-    s->widgets[WD_SK_BTN_APPLY].x = SETTINGS_PAD;
-    s->widgets[WD_SK_BTN_APPLY].y = y;
-    s->widgets[WD_SK_BTN_APPLY].w = btn_w;
-    s->widgets[WD_SK_BTN_APPLY].h = SETTINGS_BTN_H;
-    s->widgets[WD_SK_BTN_CLOSE].x = SETTINGS_PAD + btn_w + SETTINGS_PAD;
-    s->widgets[WD_SK_BTN_CLOSE].y = y;
-    s->widgets[WD_SK_BTN_CLOSE].w = btn_w;
-    s->widgets[WD_SK_BTN_CLOSE].h = SETTINGS_BTN_H;
-    y += SETTINGS_BTN_H;
-
-    return y + SETTINGS_PAD;
 }
 
 /* ---------------- rendering ---------------- */
@@ -265,59 +630,78 @@ static void slider_set(WaydockConfig *c, WdSettingWidgetKind k, int v) {
     default: break;
     }
 }
+static bool is_slider_kind(int k) {
+    return k == WD_SK_SLIDER_THICKNESS || k == WD_SK_SLIDER_ICON ||
+           k == WD_SK_SLIDER_MARGIN || k == WD_SK_SLIDER_PADDING;
+}
+
+static void draw_section(cairo_t *cr, int x, int y, const char *label) {
+    text_set_font(cr, 12.0, 1);
+    cairo_set_source_rgba(cr, 0.62, 0.72, 0.92, 1.0);
+    text_draw(cr, x, y, label);
+    text_set_font(cr, 13.0, 0);
+}
 
 static void draw_radio(cairo_t *cr, int x, int y, int w, int h,
                        const char *label, bool selected, bool hover) {
     if (hover) {
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
-        cairo_rectangle(cr, x + 1, y + 1, w - 2, h - 2);
+        rounded_rect(cr, x, y, w, h, 6);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
         cairo_fill(cr);
     }
-    double cx = x + 14, cy = y + h / 2.0;
-    cairo_set_source_rgba(cr, 0.65, 0.65, 0.7, 1.0);
+    double cx = x + 13, cy = y + h / 2.0;
+    cairo_set_source_rgba(cr, selected ? 0.54 : 0.60,
+                          selected ? 0.71 : 0.62,
+                          selected ? 0.98 : 0.66, 1.0);
+    cairo_set_line_width(cr, 1.5);
     cairo_new_sub_path(cr); /* no stray line from a stale current point */
     cairo_arc(cr, cx, cy, 7, 0, 2 * M_PI);
     cairo_stroke(cr);
     if (selected) {
         cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
         cairo_new_sub_path(cr);
-        cairo_arc(cr, cx, cy, 4, 0, 2 * M_PI);
+        cairo_arc(cr, cx, cy, 3.5, 0, 2 * M_PI);
         cairo_fill(cr);
     }
+    text_set_font(cr, 13.0, selected ? 1 : 0);
     cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    text_draw(cr, x + 30, y + h / 2.0 + 4, label);
+    text_draw(cr, x + 28, y + h / 2.0 + 5, label);
+    text_set_font(cr, 13.0, 0);
 }
 
 static void draw_check(cairo_t *cr, int x, int y, int w, int h,
                        const char *label, bool checked, bool hover) {
     if (hover) {
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
-        cairo_rectangle(cr, x + 1, y + 1, w - 2, h - 2);
+        rounded_rect(cr, x, y, w, h, 6);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
         cairo_fill(cr);
     }
     double bx = x + 4, by = y + (h - 18) / 2.0;
+    rounded_rect(cr, bx, by, 18, 18, 4);
     cairo_set_source_rgba(cr, checked ? 0.54 : 0.35,
                           checked ? 0.71 : 0.35,
-                          checked ? 0.98 : 0.4, 1.0);
-    cairo_rectangle(cr, bx, by, 18, 18);
+                          checked ? 0.98 : 0.40, 1.0);
     cairo_fill(cr);
     if (checked) {
         cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
+        cairo_set_line_width(cr, 2);
         cairo_move_to(cr, bx + 4, by + 9);
         cairo_line_to(cr, bx + 8, by + 13);
         cairo_line_to(cr, bx + 14, by + 5);
         cairo_stroke(cr);
     }
+    text_set_font(cr, 13.0, 0);
     cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    text_draw(cr, bx + 28, y + h / 2.0 + 4, label);
+    text_draw(cr, bx + 28, y + h / 2.0 + 5, label);
 }
 
 static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
                         int lo, int hi, const char *label, bool drag,
                         bool editing, const char *edit_buf, int edit_cursor) {
     char buf[32];
+    text_set_font(cr, 13.0, 0);
     cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
-    text_draw(cr, x, y + 6, label);
+    text_draw(cr, x, y + 16, label);
 
     /* Numeric value: show the typed buffer while editing, else the value. */
     const char *shown = buf;
@@ -325,33 +709,33 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     else snprintf(buf, sizeof(buf), "%d", value);
 
     double vw = text_width(13.0, shown);
-    double box_w = fmax(30.0, vw + 12);
-    double box_x = x + w - 8 - box_w;
+    double box_w = fmax(36.0, vw + 14);
+    double box_x = x + w - box_w;
 
-    cairo_set_source_rgba(cr, 0.6, 0.6, 0.65, 1.0);
-    cairo_rectangle(cr, box_x, y, box_w, 18);
-    cairo_stroke(cr); /* entry box border (also drawn when not editing) */
+    rounded_rect(cr, box_x + 0.5, y + 0.5, box_w - 1, 21, 4);
+    cairo_set_source_rgba(cr, 0.6, 0.6, 0.65, 0.9);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
 
     if (editing) {
-        /* Highlight inside the box. */
-        cairo_set_source_rgba(cr, 0.2, 0.25, 0.35, 0.5);
-        cairo_rectangle(cr, box_x + 1, y + 1, box_w - 2, 16);
+        rounded_rect(cr, box_x + 1, y + 1, box_w - 2, 20, 4);
+        cairo_set_source_rgba(cr, 0.20, 0.28, 0.42, 0.7);
         cairo_fill(cr);
         cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
-        text_draw(cr, box_x + 6, y + 14, shown);
-        /* Cursor bar after the insertion point. */
+        text_draw(cr, box_x + 7, y + 16, shown);
         char pr[16];
         int n = edit_cursor < (int)sizeof(pr) - 1 ? edit_cursor
                                                   : (int)sizeof(pr) - 1;
         memcpy(pr, shown, (size_t)n);
         pr[n] = '\0';
-        double cur_x = box_x + 6 + text_width(13.0, pr) + 1;
+        double cur_x = box_x + 7 + text_width(13.0, pr) + 1;
         cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
-        cairo_rectangle(cr, cur_x, y + 3, 1.5, 12);
+        cairo_rectangle(cr, cur_x, y + 5, 1.5, 13);
         cairo_fill(cr);
     } else {
-        cairo_set_source_rgba(cr, 0.6, 0.6, 0.65, 1.0);
-        text_draw(cr, box_x + 6, y + 14, shown);
+        cairo_set_source_rgba(cr, 0.9, 0.9, 0.94, 1.0);
+        double tw = text_width(13.0, shown);
+        text_draw(cr, box_x + (box_w - tw) / 2.0, y + 16, shown);
     }
 
     double ty = y + h - 8;
@@ -361,7 +745,7 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     cairo_rectangle(cr, x, ty - 2, w, 4);
     cairo_fill(cr);
     cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
-    cairo_rectangle(cr, x, ty - 2, (int)(w * frac), 4);
+    cairo_rectangle(cr, x, ty - 2, w * frac, 4);
     cairo_fill(cr);
     double kx = x + w * frac;
     cairo_set_source_rgba(cr, drag ? 0.8 : 0.95, drag ? 0.88 : 0.95,
@@ -373,23 +757,292 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
 
 static void draw_button(cairo_t *cr, int x, int y, int w, int h,
                         const char *label, bool hover, bool accent) {
-    if (accent) {
-        cairo_set_source_rgba(cr, 0.4, 0.55, 0.78, 1.0);
-        cairo_rectangle(cr, x, y, w, h);
-        cairo_fill(cr);
-    } else {
-        cairo_set_source_rgba(cr, 0.22, 0.22, 0.28, 1.0);
-        cairo_rectangle(cr, x, y, w, h);
-        cairo_fill(cr);
-    }
-    if (hover) {
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
-        cairo_rectangle(cr, x, y, w, h);
-        cairo_fill(cr);
-    }
+    rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, 7);
+    if (accent)
+        cairo_set_source_rgba(cr, 0.32, 0.47, 0.72, 1.0);
+    else
+        cairo_set_source_rgba(cr, 0.20, 0.21, 0.27, 1.0);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.28 : 0.10);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    text_set_font(cr, 13.0, 0);
     cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
     double tw = text_width(13.0, label);
     text_draw(cr, x + (w - tw) / 2.0, y + h / 2.0 + 5, label);
+}
+
+static void paint_tabs(WdSettings *s, cairo_t *cr) {
+    static const char *names[4] = { "位置", "尺寸", "行为", "配置" };
+    for (int i = 0; i < 4; i++) {
+        const WdSettingWidget *t = &s->widgets[WD_SK_TAB_POS + i];
+        bool active = (s->tab == i);
+        bool hover = (s->hover == WD_SK_TAB_POS + i);
+        if (active) {
+            rounded_rect(cr, t->x, t->y, t->w, t->h, 8);
+            cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 0.20);
+            cairo_fill(cr);
+            cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+            cairo_rectangle(cr, t->x, t->y + 9, 3, t->h - 18);
+            cairo_fill(cr);
+        } else if (hover) {
+            rounded_rect(cr, t->x, t->y, t->w, t->h, 8);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+            cairo_fill(cr);
+        }
+        text_set_font(cr, 13.0, active ? 1 : 0);
+        cairo_set_source_rgba(cr, active ? 0.95 : 0.72,
+                              active ? 0.96 : 0.75,
+                              active ? 1.00 : 0.82, 1.0);
+        text_draw(cr, t->x + 22, t->y + t->h / 2.0 + 5, names[i]);
+    }
+    text_set_font(cr, 13.0, 0);
+}
+
+static void paint_pos_page(WdSettings *s, cairo_t *cr) {
+    static const char *pos_labels[4] = { "底部", "顶部", "左侧", "右侧" };
+    const WdSettingWidget *first = &s->widgets[WD_SK_POS_BOTTOM];
+    draw_section(cr, first->x, first->y - 14, "位置");
+    for (int i = 0; i < 4; i++) {
+        const WdSettingWidget *wd = &s->widgets[WD_SK_POS_BOTTOM + i];
+        draw_radio(cr, wd->x, wd->y, wd->w, wd->h, pos_labels[i],
+                   s->cfg->position == (WdPosition)i,
+                   s->hover == WD_SK_POS_BOTTOM + i);
+    }
+
+    static const char *align_labels[3] = { "居中", "起始", "末尾" };
+    const WdSettingWidget *afirst = &s->widgets[WD_SK_ALIGN_CENTER];
+    draw_section(cr, afirst->x, afirst->y - 14, "对齐");
+    for (int i = 0; i < 3; i++) {
+        const WdSettingWidget *wd = &s->widgets[WD_SK_ALIGN_CENTER + i];
+        draw_radio(cr, wd->x, wd->y, wd->w, wd->h, align_labels[i],
+                   s->cfg->alignment == (WdAlignment)i,
+                   s->hover == WD_SK_ALIGN_CENTER + i);
+    }
+
+    const WdSettingWidget *mg = &s->widgets[WD_SK_SLIDER_MARGIN];
+    draw_slider(cr, mg->x, mg->y, mg->w, mg->h,
+                slider_get(s->cfg, WD_SK_SLIDER_MARGIN),
+                slider_min(WD_SK_SLIDER_MARGIN),
+                slider_max(WD_SK_SLIDER_MARGIN), "外边距",
+                s->drag == WD_SK_SLIDER_MARGIN,
+                s->edit_kind == WD_SK_SLIDER_MARGIN,
+                s->edit_buf, s->edit_cursor);
+}
+
+static void paint_size_page(WdSettings *s, cairo_t *cr) {
+    static const int kinds[3] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
+                                  WD_SK_SLIDER_PADDING };
+    static const char *labels[3] = { "厚度", "图标大小", "内边距" };
+    const WdSettingWidget *first = &s->widgets[WD_SK_SLIDER_THICKNESS];
+    draw_section(cr, first->x, first->y - 14, "尺寸与图标");
+    for (int i = 0; i < 3; i++) {
+        const WdSettingWidget *wd = &s->widgets[kinds[i]];
+        draw_slider(cr, wd->x, wd->y, wd->w, wd->h,
+                    slider_get(s->cfg, (WdSettingWidgetKind)kinds[i]),
+                    slider_min((WdSettingWidgetKind)kinds[i]),
+                    slider_max((WdSettingWidgetKind)kinds[i]), labels[i],
+                    s->drag == kinds[i], s->edit_kind == kinds[i],
+                    s->edit_buf, s->edit_cursor);
+    }
+}
+
+static void paint_behavior_page(WdSettings *s, cairo_t *cr) {
+    static const char *labels[4] = { "显示固定应用", "显示运行中的应用",
+                                     "窗口数量角标", "点击激活窗口" };
+    const WdSettingWidget *first = &s->widgets[WD_SK_TOGGLE_PINNED];
+    draw_section(cr, first->x, first->y - 14, "行为");
+    for (int i = 0; i < 4; i++) {
+        const WdSettingWidget *wd = &s->widgets[WD_SK_TOGGLE_PINNED + i];
+        bool checked = false;
+        switch (WD_SK_TOGGLE_PINNED + i) {
+        case WD_SK_TOGGLE_PINNED:  checked = s->cfg->show_pinned; break;
+        case WD_SK_TOGGLE_RUNNING: checked = s->cfg->show_running; break;
+        case WD_SK_TOGGLE_COUNT:   checked = s->cfg->show_window_count; break;
+        case WD_SK_TOGGLE_CLICK:   checked = s->cfg->click_activate; break;
+        default: break;
+        }
+        draw_check(cr, wd->x, wd->y, wd->w, wd->h, labels[i], checked,
+                   s->hover == WD_SK_TOGGLE_PINNED + i);
+    }
+}
+
+static void paint_config_page(WdSettings *s, cairo_t *cr) {
+    draw_section(cr, SETTINGS_CX, SETTINGS_SECTION_BASELINE, "配置");
+
+    static const int kinds[3] = { WD_SK_BTN_OPEN_CONFIG, WD_SK_BTN_IMPORT,
+                                  WD_SK_BTN_EXPORT };
+    static const char *labels[3] = { "打开配置文件位置", "导入配置",
+                                     "导出配置" };
+    for (int i = 0; i < 3; i++) {
+        const WdSettingWidget *wd = &s->widgets[kinds[i]];
+        draw_button(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
+                    s->hover == kinds[i], i != 0);
+    }
+
+    const WdSettingWidget *ex = &s->widgets[WD_SK_BTN_EXPORT];
+    int py = ex->y + ex->h + 30;
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+    text_draw(cr, SETTINGS_CX, py, "当前配置文件");
+    cairo_set_source_rgba(cr, 0.86, 0.88, 0.95, 1.0);
+    const char *cp = s->config_path[0] ? s->config_path
+                                       : config_default_write_path();
+    draw_path_tail(cr, SETTINGS_CX, py + 20, SETTINGS_CW, 12.0, cp);
+
+    if (s->status[0]) {
+        if (s->status_ok)
+            cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.95, 0.50, 0.50, 1.0);
+        text_set_font(cr, 12.0, 0);
+        draw_text_clip(cr, SETTINGS_CX, py + 48, SETTINGS_CW, 12.0, s->status);
+    }
+}
+
+static void paint_main(WdSettings *s, cairo_t *cr) {
+    paint_tabs(s, cr);
+
+    const WdSettingWidget *apply = &s->widgets[WD_SK_BTN_APPLY];
+    const WdSettingWidget *close = &s->widgets[WD_SK_BTN_CLOSE];
+    draw_button(cr, apply->x, apply->y, apply->w, apply->h, "应用",
+                s->hover == WD_SK_BTN_APPLY, true);
+    draw_button(cr, close->x, close->y, close->w, close->h, "关闭",
+                s->hover == WD_SK_BTN_CLOSE, false);
+
+    switch (s->tab) {
+    case TAB_POS:      paint_pos_page(s, cr); break;
+    case TAB_SIZE:     paint_size_page(s, cr); break;
+    case TAB_BEHAVIOR: paint_behavior_page(s, cr); break;
+    case TAB_CONFIG:   paint_config_page(s, cr); break;
+    default: break;
+    }
+}
+
+static void paint_browser(WdSettings *s, cairo_t *cr) {
+    bool imp = (s->browse_mode == WD_BROWSE_IMPORT);
+    text_set_font(cr, 15.0, 1);
+    cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
+    text_draw(cr, 16, 36, imp ? "导入配置" : "导出配置");
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+    text_draw(cr, 110, 36, imp ? "选择要导入的配置文件"
+                               : "选择目录并输入文件名");
+
+    /* Path box. */
+    const WdSettingWidget *up = &s->widgets[WD_SK_BTN_BROWSE_UP];
+    int path_w = up->x - 16 - 8;
+    rounded_rect(cr, 16.5, 52.5, path_w - 1, 31, 6);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.6, 0.6, 0.68, 0.5);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    text_set_font(cr, 13.0, 0);
+    cairo_set_source_rgba(cr, 0.9, 0.92, 0.97, 1.0);
+    draw_path_tail(cr, 26, 73, path_w - 20, 13.0, s->browse_dir);
+
+    draw_button(cr, up->x, up->y, up->w, up->h, "上一级",
+                s->hover == WD_SK_BTN_BROWSE_UP, false);
+
+    /* Entries. */
+    for (int r = 0; r < WD_SETTINGS_BROWSE_ROWS; r++) {
+        const WdSettingWidget *row = &s->widgets[WD_SK_BROWSE_ROW_BASE + r];
+        int idx = s->browse_scroll + r;
+        if (idx >= s->browse_count) break;
+        bool sel = (idx == s->browse_selected);
+        bool hov = (s->hover == WD_SK_BROWSE_ROW_BASE + r);
+        if (sel) {
+            rounded_rect(cr, row->x, row->y, row->w, row->h, 5);
+            cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 0.22);
+            cairo_fill(cr);
+        } else if (hov) {
+            rounded_rect(cr, row->x, row->y, row->w, row->h, 5);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+            cairo_fill(cr);
+        }
+        const WdSettingsBrowseEntry *e = &s->browse_entries[idx];
+        text_set_font(cr, 13.0, e->is_dir ? 1 : 0);
+        if (e->is_dir)
+            cairo_set_source_rgba(cr, 0.75, 0.83, 1.0, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.90, 0.92, 0.96, 1.0);
+        char label[WD_SETTINGS_NAME_MAX + 4];
+        snprintf(label, sizeof(label), "%s%s", e->name, e->is_dir ? "/" : "");
+        draw_text_clip(cr, row->x + 8, row->y + 20, row->w - 16, 13.0, label);
+    }
+    if (s->browse_count == 0) {
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.6, 0.6, 0.66, 1.0);
+        text_draw(cr, 26, 120, "（此目录没有可选择的项目）");
+    }
+
+    const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_BROWSE_PREV];
+    const WdSettingWidget *next = &s->widgets[WD_SK_BTN_BROWSE_NEXT];
+    draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
+                s->hover == WD_SK_BTN_BROWSE_PREV, false);
+    draw_button(cr, next->x, next->y, next->w, next->h, "下页",
+                s->hover == WD_SK_BTN_BROWSE_NEXT, false);
+
+    int fy = 392;
+    if (!imp) {
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.8, 0.83, 0.9, 1.0);
+        text_draw(cr, 16, fy + 20, "文件名");
+        const WdSettingWidget *nb = &s->widgets[WD_SK_BROWSE_NAME];
+        rounded_rect(cr, nb->x + 0.5, nb->y + 0.5, nb->w - 1, nb->h - 1, 5);
+        if (s->export_editing)
+            cairo_set_source_rgba(cr, 0.20, 0.28, 0.42, 0.8);
+        else
+            cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.6, 0.62, 0.70, 0.8);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
+        double tx = nb->x + 8, ty = nb->y + 20;
+        text_draw(cr, tx, ty, s->export_name);
+        if (s->export_editing) {
+            char pr[WD_SETTINGS_NAME_MAX];
+            int n = s->export_cursor < (int)sizeof(pr) - 1 ? s->export_cursor
+                                                           : (int)sizeof(pr) - 1;
+            memcpy(pr, s->export_name, (size_t)n);
+            pr[n] = '\0';
+            double cx = tx + text_width(13.0, pr) + 1;
+            cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+            cairo_rectangle(cr, cx, nb->y + 6, 1.5, 15);
+            cairo_fill(cr);
+        }
+    } else {
+        text_set_font(cr, 12.0, 0);
+        if (s->browse_selected >= 0 && s->browse_selected < s->browse_count) {
+            cairo_set_source_rgba(cr, 0.86, 0.88, 0.95, 1.0);
+            char label[WD_SETTINGS_NAME_MAX + 32];
+            snprintf(label, sizeof(label), "已选择：%s",
+                     s->browse_entries[s->browse_selected].name);
+            draw_text_clip(cr, 16, fy + 20, 420, 12.0, label);
+        } else {
+            cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+            text_draw(cr, 16, fy + 20, "未选择文件");
+        }
+    }
+
+    const WdSettingWidget *ok = &s->widgets[WD_SK_BTN_BROWSE_OK];
+    const WdSettingWidget *cancel = &s->widgets[WD_SK_BTN_BROWSE_CANCEL];
+    draw_button(cr, ok->x, ok->y, ok->w, ok->h, imp ? "导入" : "保存",
+                s->hover == WD_SK_BTN_BROWSE_OK, true);
+    draw_button(cr, cancel->x, cancel->y, cancel->w, cancel->h, "取消",
+                s->hover == WD_SK_BTN_BROWSE_CANCEL, false);
+
+    if (s->status[0]) {
+        if (s->status_ok)
+            cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.95, 0.50, 0.50, 1.0);
+        text_set_font(cr, 12.0, 0);
+        draw_text_clip(cr, 16, ok->y + 22, ok->x - 16 - 12, 12.0, s->status);
+    }
 }
 
 static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
@@ -401,100 +1054,43 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
     cairo_restore(cr);
 
     /* rounded panel */
-    double r = 12;
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, w - r, r, r, -M_PI_2, 0);
-    cairo_arc(cr, w - r, h - r, r, 0, M_PI_2);
-    cairo_arc(cr, r, h - r, r, M_PI_2, M_PI);
-    cairo_arc(cr, r, r, r, M_PI, 3 * M_PI_2);
-    cairo_close_path(cr);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 12);
     cairo_set_source_rgba(cr, 0.11, 0.11, 0.15, 0.97);
     cairo_fill_preserve(cr);
     cairo_set_source_rgba(cr, 0.4, 0.45, 0.55, 0.8);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
-    text_set_font(cr, 13.0, 0);
+    settings_layout(s);
+    if (s->browse_mode != WD_BROWSE_NONE) {
+        paint_browser(s, cr);
+    } else {
+        /* Sidebar tint + separator, clipped to the rounded panel. */
+        cairo_save(cr);
+        rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 12);
+        cairo_clip(cr);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.20);
+        cairo_rectangle(cr, 0, 0, SETTINGS_SIDEBAR_W, h);
+        cairo_fill(cr);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
+        cairo_rectangle(cr, SETTINGS_SIDEBAR_W, 0, 1, h);
+        cairo_fill(cr);
+        cairo_restore(cr);
 
-    /* Title. */
-    cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
-    text_draw(cr, SETTINGS_PAD, SETTINGS_PAD + 22, "Waydock 设置");
+        /* Dialog title (top of the sidebar). */
+        text_set_font(cr, 15.0, 1);
+        cairo_set_source_rgba(cr, 0.95, 0.95, 0.98, 1.0);
+        text_draw(cr, 16, 36, "Waydock 设置");
 
-    /* Recompute widget layout (needed for hit-testing & widget rects). */
-    settings_layout(s, w);
-
-    /* Every widget is drawn at the rectangle computed by settings_layout,
-     * so the paint pass can never drift from the layout pass. */
-    const char *pos_labels[4] = { "底部", "顶部", "左侧", "右侧" };
-    const WdSettingWidget *sec;
-    sec = &s->widgets[WD_SK_POS_BOTTOM];
-    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "位置");
-    for (int i = 0; i < 4; i++) {
-        const WdSettingWidget *wd = &s->widgets[WD_SK_POS_BOTTOM + i];
-        draw_radio(cr, wd->x, wd->y, wd->w, wd->h, pos_labels[i],
-                   s->cfg->position == (WdPosition)i,
-                   s->hover == WD_SK_POS_BOTTOM + i);
+        paint_main(s, cr);
     }
-
-    const char *align_labels[3] = { "居中", "起始", "末尾" };
-    sec = &s->widgets[WD_SK_ALIGN_CENTER];
-    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "对齐");
-    for (int i = 0; i < 3; i++) {
-        const WdSettingWidget *wd = &s->widgets[WD_SK_ALIGN_CENTER + i];
-        draw_radio(cr, wd->x, wd->y, wd->w, wd->h, align_labels[i],
-                   s->cfg->alignment == (WdAlignment)i,
-                   s->hover == WD_SK_ALIGN_CENTER + i);
-    }
-
-    const char *slider_labels[4] = { "厚度", "图标大小",
-                                     "外边距", "内边距" };
-    const int sliders[4] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
-                             WD_SK_SLIDER_MARGIN, WD_SK_SLIDER_PADDING };
-    sec = &s->widgets[sliders[0]];
-    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "尺寸");
-    for (int i = 0; i < 4; i++) {
-        const WdSettingWidget *wd = &s->widgets[sliders[i]];
-        draw_slider(cr, wd->x, wd->y, wd->w, wd->h,
-                    slider_get(s->cfg, sliders[i]),
-                    slider_min(sliders[i]), slider_max(sliders[i]),
-                    slider_labels[i], s->drag == sliders[i],
-                    s->edit_kind == sliders[i],
-                    s->edit_buf, s->edit_cursor);
-    }
-
-    const char *toggle_labels[4] = { "显示固定应用", "显示运行中的应用",
-                                     "窗口数量角标", "点击激活窗口" };
-    const int toggles[4] = { WD_SK_TOGGLE_PINNED, WD_SK_TOGGLE_RUNNING,
-                             WD_SK_TOGGLE_COUNT, WD_SK_TOGGLE_CLICK };
-    sec = &s->widgets[toggles[0]];
-    text_draw(cr, sec->x, sec->y - SETTINGS_SECTION_H + 16, "行为");
-    for (int i = 0; i < 4; i++) {
-        const WdSettingWidget *wd = &s->widgets[toggles[i]];
-        bool checked = false;
-        switch (toggles[i]) {
-        case WD_SK_TOGGLE_PINNED:  checked = s->cfg->show_pinned; break;
-        case WD_SK_TOGGLE_RUNNING: checked = s->cfg->show_running; break;
-        case WD_SK_TOGGLE_COUNT:   checked = s->cfg->show_window_count; break;
-        case WD_SK_TOGGLE_CLICK:   checked = s->cfg->click_activate; break;
-        default: break;
-        }
-        draw_check(cr, wd->x, wd->y, wd->w, wd->h, toggle_labels[i],
-                   checked, s->hover == toggles[i]);
-    }
-
-    const WdSettingWidget *apply = &s->widgets[WD_SK_BTN_APPLY];
-    const WdSettingWidget *close = &s->widgets[WD_SK_BTN_CLOSE];
-    draw_button(cr, apply->x, apply->y, apply->w, apply->h, "应用",
-                s->hover == WD_SK_BTN_APPLY, true);
-    draw_button(cr, close->x, close->y, close->w, close->h, "关闭",
-                s->hover == WD_SK_BTN_CLOSE, false);
 }
 
 void settings_render(WdSettings *s) {
     if (!s->visible || !s->configured) return;
     int scale = settings_scale(s);
     int w = s->width > 0 ? s->width : SETTINGS_W;
-    int h = s->height > 0 ? s->height : 100;
+    int h = s->height > 0 ? s->height : SETTINGS_H;
     int pw = w * scale, ph = h * scale;
     int stride = pw * 4;
     size_t size = (size_t)stride * ph;
@@ -557,11 +1153,8 @@ void settings_open(WdSettings *s, WdOutput *output) {
     if (s->visible) return;
     if (output) s->output = output;
 
-    /* Measure the dialog height from the current config (longest content
-     * is fixed -- the layout is static), then size the surface. */
     int w = SETTINGS_W;
-    int h = settings_layout(s, w);
-    if (h < 200) h = 200;
+    int h = SETTINGS_H;
 
     settings_teardown_surface(s);
     if (!settings_create_surface(s)) return;
@@ -575,6 +1168,13 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->edit_buf[0] = '\0';
     s->last_press_time_ms = 0;
     s->last_press_widget = -1;
+    s->tab = TAB_POS;
+    s->browse_mode = WD_BROWSE_NONE;
+    s->browse_count = 0;
+    s->browse_selected = -1;
+    s->browse_scroll = 0;
+    s->export_editing = false;
+    s->status[0] = '\0';
 
     settings_place(s);
     zwlr_layer_surface_v1_set_size(s->layer_surface, (uint32_t)w, (uint32_t)h);
@@ -593,6 +1193,8 @@ void settings_close(WdSettings *s) {
     s->edit_buf[0] = '\0';
     s->last_press_time_ms = 0;
     s->last_press_widget = -1;
+    s->browse_mode = WD_BROWSE_NONE;
+    s->export_editing = false;
     settings_teardown_surface(s);
 }
 
@@ -604,6 +1206,7 @@ bool settings_is_open(const WdSettings *s) { return s->visible; }
 static int settings_widget_at(const WdSettings *s, int x, int y) {
     for (int i = 0; i < WD_SK_COUNT; i++) {
         const WdSettingWidget *wd = &s->widgets[i];
+        if (wd->w <= 0 || wd->h <= 0) continue;
         if (x >= wd->x && x < wd->x + wd->w &&
             y >= wd->y && y < wd->y + wd->h)
             return i;
@@ -627,27 +1230,45 @@ void settings_handle_leave(WdSettings *s) {
 void settings_handle_motion(WdSettings *s, int x, int y) {
     s->pointer_x = x;
     s->pointer_y = y;
+    settings_layout(s);
 
     /* Dragging a slider: update its value from the pointer x. This is
      * disabled while a numeric entry is active (both would fight). */
-    if (s->edit_kind == WD_SK_COUNT && s->drag >= 0) {
-        int wd = settings_widget_at(s, x, y);
-        if (wd == s->drag) {
-            const WdSettingWidget *sl = &s->widgets[wd];
-            int lo = slider_min((WdSettingWidgetKind)wd);
-            int hi = slider_max((WdSettingWidgetKind)wd);
-            double frac = (double)(x - sl->x) / (sl->w > 0 ? sl->w : 1);
-            if (frac < 0) frac = 0;
-            if (frac > 1) frac = 1;
-            int v = lo + (int)(frac * (hi - lo) + 0.5);
-            slider_set(s->cfg, (WdSettingWidgetKind)wd, v);
-            if (s->on_change) s->on_change(s->on_change_userdata, false);
-            settings_render(s);
-        }
-        return; /* dragging elsewhere: also ignore hover */
+    if (s->edit_kind == WD_SK_COUNT && s->drag >= 0 &&
+        is_slider_kind(s->drag)) {
+        const WdSettingWidget *sl = &s->widgets[s->drag];
+        int lo = slider_min((WdSettingWidgetKind)s->drag);
+        int hi = slider_max((WdSettingWidgetKind)s->drag);
+        double frac = (double)(x - sl->x) / (sl->w > 0 ? sl->w : 1);
+        if (frac < 0) frac = 0;
+        if (frac > 1) frac = 1;
+        int v = lo + (int)(frac * (hi - lo) + 0.5);
+        slider_set(s->cfg, (WdSettingWidgetKind)s->drag, v);
+        if (s->on_change) s->on_change(s->on_change_userdata, false);
+        settings_render(s);
+        return;
     }
     int wd = settings_widget_at(s, x, y);
     if (wd != s->hover) { s->hover = wd; settings_render(s); }
+}
+
+static void handle_browse_ok(WdSettings *s) {
+    if (s->browse_mode == WD_BROWSE_IMPORT) {
+        if (s->browse_selected < 0 || s->browse_selected >= s->browse_count) {
+            set_status(s, false, "错误：请先选择要导入的配置文件");
+            return;
+        }
+        char path[WD_SETTINGS_PATH_MAX + WD_SETTINGS_NAME_MAX];
+        if (strcmp(s->browse_dir, "/") == 0)
+            snprintf(path, sizeof(path), "/%s",
+                     s->browse_entries[s->browse_selected].name);
+        else
+            snprintf(path, sizeof(path), "%s/%s", s->browse_dir,
+                     s->browse_entries[s->browse_selected].name);
+        if (do_import(s, path)) browse_close(s);
+    } else {
+        if (do_export(s)) browse_close(s);
+    }
 }
 
 bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
@@ -656,20 +1277,32 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
     if (button != 272) { /* left button only (BTN_LEFT) */
         return true; /* swallow other buttons while open */
     }
+    settings_layout(s);
     int wd = settings_widget_at(s, x, y);
+
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (wd == WD_SK_COUNT) return true; /* outside any widget: keep open */
-        switch ((WdSettingWidgetKind)wd) {
+
+        WdSettingWidgetKind kind = (WdSettingWidgetKind)wd;
+        /* Leave any field edit unless the click targets that field. */
+        if (kind != WD_SK_BROWSE_NAME) s->export_editing = false;
+        if (!is_slider_kind(wd)) s->edit_kind = WD_SK_COUNT;
+
+        switch (kind) {
+        case WD_SK_TAB_POS: case WD_SK_TAB_SIZE:
+        case WD_SK_TAB_BEHAVIOR: case WD_SK_TAB_CONFIG:
+            s->tab = wd - WD_SK_TAB_POS;
+            s->hover = wd;
+            settings_render(s);
+            break;
         case WD_SK_POS_BOTTOM: case WD_SK_POS_TOP:
         case WD_SK_POS_LEFT:   case WD_SK_POS_RIGHT:
-            s->edit_kind = WD_SK_COUNT; /* pressing outside the edit box leaves */
             s->cfg->position = (WdPosition)(wd - WD_SK_POS_BOTTOM);
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_ALIGN_CENTER: case WD_SK_ALIGN_START:
         case WD_SK_ALIGN_END:
-            s->edit_kind = WD_SK_COUNT;
             s->cfg->alignment = (WdAlignment)(wd - WD_SK_ALIGN_CENTER);
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
@@ -706,51 +1339,108 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             break;
         }
         case WD_SK_TOGGLE_PINNED:
-            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_pinned = !s->cfg->show_pinned;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_RUNNING:
-            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_running = !s->cfg->show_running;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_COUNT:
-            s->edit_kind = WD_SK_COUNT;
             s->cfg->show_window_count = !s->cfg->show_window_count;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_TOGGLE_CLICK:
-            s->edit_kind = WD_SK_COUNT;
             s->cfg->click_activate = !s->cfg->click_activate;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
             settings_render(s);
             break;
         case WD_SK_BTN_APPLY:
-            s->edit_kind = WD_SK_COUNT;
             if (s->on_change) s->on_change(s->on_change_userdata, true);
+            set_status(s, true, "已应用到配置文件");
+            settings_render(s);
             break;
         case WD_SK_BTN_CLOSE:
             settings_close(s);
             break;
+        case WD_SK_BTN_OPEN_CONFIG:
+            do_open_location(s);
+            settings_render(s);
+            break;
+        case WD_SK_BTN_IMPORT:
+            browse_start(s, WD_BROWSE_IMPORT);
+            settings_render(s);
+            break;
+        case WD_SK_BTN_EXPORT:
+            browse_start(s, WD_BROWSE_EXPORT);
+            settings_render(s);
+            break;
+        case WD_SK_BTN_BROWSE_UP:
+            browse_go_up(s);
+            settings_render(s);
+            break;
+        case WD_SK_BTN_BROWSE_PREV:
+            if (s->browse_scroll > 0) {
+                s->browse_scroll -= WD_SETTINGS_BROWSE_ROWS;
+                if (s->browse_scroll < 0) s->browse_scroll = 0;
+                settings_render(s);
+            }
+            break;
+        case WD_SK_BTN_BROWSE_NEXT:
+            if (s->browse_scroll + WD_SETTINGS_BROWSE_ROWS < s->browse_count) {
+                s->browse_scroll += WD_SETTINGS_BROWSE_ROWS;
+                settings_render(s);
+            }
+            break;
+        case WD_SK_BROWSE_NAME:
+            s->export_editing = true;
+            s->export_cursor = (int)strlen(s->export_name);
+            settings_render(s);
+            break;
+        case WD_SK_BTN_BROWSE_OK:
+            handle_browse_ok(s);
+            if (settings_is_open(s)) settings_render(s);
+            break;
+        case WD_SK_BTN_BROWSE_CANCEL:
+            browse_close(s);
+            settings_render(s);
+            break;
         default:
+            if (wd >= WD_SK_BROWSE_ROW_BASE &&
+                wd < WD_SK_BROWSE_ROW_BASE + WD_SETTINGS_BROWSE_ROWS) {
+                int idx = s->browse_scroll + (wd - WD_SK_BROWSE_ROW_BASE);
+                if (idx >= 0 && idx < s->browse_count) {
+                    WdSettingsBrowseEntry *e = &s->browse_entries[idx];
+                    if (e->is_dir) {
+                        browse_enter_dir(s, e->name);
+                    } else {
+                        s->browse_selected = idx;
+                        if (s->browse_mode == WD_BROWSE_EXPORT) {
+                            copy_str(s->export_name, sizeof(s->export_name),
+                                     e->name);
+                            s->export_cursor = (int)strlen(s->export_name);
+                        }
+                    }
+                    settings_render(s);
+                }
+            }
             break;
         }
     } else { /* release */
         if (s->drag >= 0) {
-            if (wd == s->drag && s->on_change)
-                s->on_change(s->on_change_userdata, false); /* snap value */
             s->drag = -1;
+            if (s->on_change) s->on_change(s->on_change_userdata, false);
+            if (settings_is_open(s)) settings_render(s);
         }
     }
     return true;
 }
 
-/* Insert one UTF-8 character at the edit cursor. Returns the number of bytes
- * consumed from `ch` (0 if rejected: box full or non-ASCII-digit). */
+/* Insert one UTF-8 character at the numeric edit cursor. Returns the number
+ * of bytes consumed from `ch` (0 if rejected: box full or non-digit). */
 static int edit_insert(WdSettings *s, const char *ch, size_t nchars,
                        size_t nbytes) {
     int cur = s->edit_cursor;
@@ -790,7 +1480,7 @@ static void edit_delete(WdSettings *s) {
             (size_t)(len - nxt) + 1);
 }
 
-/* Commit the edited value into the config. */
+/* Commit the edited numeric value into the config. */
 static void edit_commit(WdSettings *s) {
     int v = atoi(s->edit_buf);
     int lo = slider_min((WdSettingWidgetKind)s->edit_kind);
@@ -805,14 +1495,50 @@ static void edit_commit(WdSettings *s) {
     settings_render(s);
 }
 
-/* Keyboard input for the numeric entry box. The key code arrives from the
- * Wayland keyboard listener as an xkb keycode (evdev code + 8); xkb turns
- * it into a keysym/UTF-8 character. */
+/* ---------------- export filename text edit ---------------- */
+
+static bool name_insert(WdSettings *s, const char *ch, size_t nbytes) {
+    int cur = s->export_cursor;
+    int len = (int)strlen(s->export_name);
+    if (cur < 0 || cur > len) cur = len;
+    if (len + (int)nbytes >= WD_SETTINGS_NAME_MAX) return false;
+    memmove(s->export_name + cur + nbytes, s->export_name + cur,
+            (size_t)(len - cur) + 1);
+    memcpy(s->export_name + cur, ch, nbytes);
+    s->export_cursor = cur + (int)nbytes;
+    return true;
+}
+
+static void name_backspace(WdSettings *s) {
+    int len = (int)strlen(s->export_name);
+    if (s->export_cursor <= 0) return;
+    int start = s->export_cursor - 1;
+    while (start > 0 &&
+           ((unsigned char)s->export_name[start] & 0xC0) == 0x80)
+        start--;
+    memmove(s->export_name + start, s->export_name + s->export_cursor,
+            (size_t)(len - s->export_cursor) + 1);
+    s->export_cursor = start;
+}
+
+static void name_delete(WdSettings *s) {
+    int len = (int)strlen(s->export_name);
+    if (s->export_cursor >= len) return;
+    int nxt = s->export_cursor + 1;
+    while (nxt < len &&
+           ((unsigned char)s->export_name[nxt] & 0xC0) == 0x80)
+        nxt++;
+    memmove(s->export_name + s->export_cursor, s->export_name + nxt,
+            (size_t)(len - nxt) + 1);
+}
+
+/* Keyboard input for the numeric entry box and the export filename box.
+ * The key code arrives from the Wayland keyboard listener as an xkb keycode
+ * (evdev code + 8); xkb turns it into a keysym/UTF-8 character. */
 void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
                          uint32_t serial) {
     (void)serial;
-    if (!s->visible || s->edit_kind == WD_SK_COUNT) return;
-    if (!pressed) return;
+    if (!s->visible || !pressed) return;
 
     struct xkb_state *st = s->wl->xkb_state;
     if (!st) return;
@@ -821,66 +1547,143 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
     xkb_keysym_t sym = xkb_state_key_get_one_sym(st, kc);
     if (sym == XKB_KEY_NoSymbol) return;
 
-    /* Special keys. */
-    switch (sym) {
-    case XKB_KEY_Return:
-    case XKB_KEY_KP_Enter:
-        edit_commit(s);
-        return;
-    case XKB_KEY_Escape:
-        s->edit_kind = WD_SK_COUNT;
-        s->edit_buf[0] = '\0';
-        s->edit_cursor = 0;
-        settings_render(s);
-        return;
-    case XKB_KEY_BackSpace:
-        edit_backspace(s);
-        settings_render(s);
-        return;
-    case XKB_KEY_Delete:
-        edit_delete(s);
-        settings_render(s);
-        return;
-    case XKB_KEY_Left:
-        if (s->edit_cursor > 0) {
-            /* move one UTF-8 sequence left */
-            s->edit_cursor--;
-            while (s->edit_cursor > 0 &&
-                   ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) == 0x80)
-                s->edit_cursor--;
+    /* 1. Export filename text entry. */
+    if (s->export_editing) {
+        switch (sym) {
+        case XKB_KEY_Return:
+        case XKB_KEY_KP_Enter:
+            s->export_editing = false;
             settings_render(s);
+            return;
+        case XKB_KEY_Escape:
+            s->export_editing = false;
+            settings_render(s);
+            return;
+        case XKB_KEY_BackSpace:
+            name_backspace(s);
+            settings_render(s);
+            return;
+        case XKB_KEY_Delete:
+            name_delete(s);
+            settings_render(s);
+            return;
+        case XKB_KEY_Left:
+            if (s->export_cursor > 0) {
+                s->export_cursor--;
+                while (s->export_cursor > 0 &&
+                       ((unsigned char)s->export_name[s->export_cursor] &
+                        0xC0) == 0x80)
+                    s->export_cursor--;
+                settings_render(s);
+            }
+            return;
+        case XKB_KEY_Right:
+            if (s->export_cursor < (int)strlen(s->export_name)) {
+                s->export_cursor++;
+                while (s->export_cursor < (int)strlen(s->export_name) &&
+                       ((unsigned char)s->export_name[s->export_cursor] &
+                        0xC0) == 0x80)
+                    s->export_cursor++;
+                settings_render(s);
+            }
+            return;
+        case XKB_KEY_Home:
+            s->export_cursor = 0;
+            settings_render(s);
+            return;
+        case XKB_KEY_End:
+            s->export_cursor = (int)strlen(s->export_name);
+            settings_render(s);
+            return;
+        default:
+            break;
+        }
+        char utf8[8];
+        int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
+        if (nb == 1 && utf8[0] >= 0x20 && utf8[0] < 0x7f && utf8[0] != '/') {
+            if (name_insert(s, utf8, 1)) settings_render(s);
         }
         return;
-    case XKB_KEY_Right:
-        if (s->edit_cursor < (int)strlen(s->edit_buf)) {
-            s->edit_cursor++;
-            while (s->edit_cursor < (int)strlen(s->edit_buf) &&
-                   ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) == 0x80)
-                s->edit_cursor++;
-            settings_render(s);
-        }
-        return;
-    case XKB_KEY_Home:
-        s->edit_cursor = 0;
-        settings_render(s);
-        return;
-    case XKB_KEY_End:
-        s->edit_cursor = (int)strlen(s->edit_buf);
-        settings_render(s);
-        return;
-    default:
-        break;
     }
 
-    /* Printable character (digits only allowed by edit_insert). */
-    char utf8[8];
-    int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
-    if (nb > 0) {
-        /* Convert to a UTF-8 codepoint count (all digits are 1 byte, so the
-         * accepted cases are ASCII digits; keep the param for clarity). */
-        size_t nchars = 0;
-        for (int i = 0; i < nb; i++)
-            if (((unsigned char)utf8[i] & 0xC0) != 0x80) nchars++;
-        if (edit_insert(s, utf8, nchars, (size_t)nb)) settings_render(s);
+    /* 2. Numeric slider entry. */
+    if (s->edit_kind != WD_SK_COUNT) {
+        switch (sym) {
+        case XKB_KEY_Return:
+        case XKB_KEY_KP_Enter:
+            edit_commit(s);
+            return;
+        case XKB_KEY_Escape:
+            s->edit_kind = WD_SK_COUNT;
+            s->edit_buf[0] = '\0';
+            s->edit_cursor = 0;
+            settings_render(s);
+            return;
+        case XKB_KEY_BackSpace:
+            edit_backspace(s);
+            settings_render(s);
+            return;
+        case XKB_KEY_Delete:
+            edit_delete(s);
+            settings_render(s);
+            return;
+        case XKB_KEY_Left:
+            if (s->edit_cursor > 0) {
+                s->edit_cursor--;
+                while (s->edit_cursor > 0 &&
+                       ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) ==
+                           0x80)
+                    s->edit_cursor--;
+                settings_render(s);
+            }
+            return;
+        case XKB_KEY_Right:
+            if (s->edit_cursor < (int)strlen(s->edit_buf)) {
+                s->edit_cursor++;
+                while (s->edit_cursor < (int)strlen(s->edit_buf) &&
+                       ((unsigned char)s->edit_buf[s->edit_cursor] & 0xC0) ==
+                           0x80)
+                    s->edit_cursor++;
+                settings_render(s);
+            }
+            return;
+        case XKB_KEY_Home:
+            s->edit_cursor = 0;
+            settings_render(s);
+            return;
+        case XKB_KEY_End:
+            s->edit_cursor = (int)strlen(s->edit_buf);
+            settings_render(s);
+            return;
+        default:
+            break;
+        }
+
+        char utf8[8];
+        int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
+        if (nb > 0) {
+            size_t nchars = 0;
+            for (int i = 0; i < nb; i++)
+                if (((unsigned char)utf8[i] & 0xC0) != 0x80) nchars++;
+            if (edit_insert(s, utf8, nchars, (size_t)nb)) settings_render(s);
+        }
+        return;
+    }
+
+    /* 3. No focused field: Escape leaves the browser or closes the dialog. */
+    if (sym == XKB_KEY_Escape) {
+        if (s->browse_mode != WD_BROWSE_NONE) {
+            browse_close(s);
+            settings_render(s);
+        } else {
+            settings_close(s);
+        }
+        return;
+    }
+    if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter) {
+        if (s->browse_mode != WD_BROWSE_NONE) {
+            handle_browse_ok(s);
+            if (settings_is_open(s)) settings_render(s);
+        }
     }
 }

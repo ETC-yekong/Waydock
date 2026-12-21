@@ -11,28 +11,59 @@
 /* A settings dialog: a layer-shell overlay popup with controls for the
  * common Waydock options. Edits apply to the live config immediately
  * (via the on_change callback, which redraws the docks); "Apply" persists
- * the config to disk. */
+ * the config to disk.
+ *
+ * The dialog is organised as a left sidebar with category tabs and a
+ * right-hand page showing the controls of the selected category. The
+ * "config" page also hosts an in-dialog file browser used to import a
+ * config file from disk or export the current config to a directory. */
+
+#define WD_SETTINGS_BROWSE_ROWS 9
+#define WD_SETTINGS_BROWSE_MAX 96
+#define WD_SETTINGS_NAME_MAX 128
+#define WD_SETTINGS_PATH_MAX 1024
 
 /* Widget kinds -- one per control in the dialog. */
 typedef enum {
-    WD_SK_POS_BOTTOM = 0,   /* radio row: position */
+    /* sidebar tabs */
+    WD_SK_TAB_POS = 0,
+    WD_SK_TAB_SIZE,
+    WD_SK_TAB_BEHAVIOR,
+    WD_SK_TAB_CONFIG,
+    /* position page */
+    WD_SK_POS_BOTTOM,
     WD_SK_POS_TOP,
     WD_SK_POS_LEFT,
     WD_SK_POS_RIGHT,
-    WD_SK_ALIGN_CENTER,     /* radio row: alignment */
+    WD_SK_ALIGN_CENTER,
     WD_SK_ALIGN_START,
     WD_SK_ALIGN_END,
-    WD_SK_SLIDER_THICKNESS, /* sliders */
-    WD_SK_SLIDER_ICON,
     WD_SK_SLIDER_MARGIN,
+    /* size page */
+    WD_SK_SLIDER_THICKNESS,
+    WD_SK_SLIDER_ICON,
     WD_SK_SLIDER_PADDING,
-    WD_SK_TOGGLE_PINNED,    /* checkboxes */
+    /* behavior page */
+    WD_SK_TOGGLE_PINNED,
     WD_SK_TOGGLE_RUNNING,
     WD_SK_TOGGLE_COUNT,
     WD_SK_TOGGLE_CLICK,
-    WD_SK_BTN_APPLY,        /* buttons */
+    /* config page */
+    WD_SK_BTN_OPEN_CONFIG,
+    WD_SK_BTN_IMPORT,
+    WD_SK_BTN_EXPORT,
+    /* footer buttons */
+    WD_SK_BTN_APPLY,
     WD_SK_BTN_CLOSE,
-    WD_SK_COUNT,
+    /* file browser (import / export) */
+    WD_SK_BTN_BROWSE_UP,
+    WD_SK_BTN_BROWSE_PREV,
+    WD_SK_BTN_BROWSE_NEXT,
+    WD_SK_BROWSE_NAME,
+    WD_SK_BTN_BROWSE_OK,
+    WD_SK_BTN_BROWSE_CANCEL,
+    WD_SK_BROWSE_ROW_BASE,
+    WD_SK_COUNT = WD_SK_BROWSE_ROW_BASE + WD_SETTINGS_BROWSE_ROWS,
 } WdSettingWidgetKind;
 
 /* A widget's input geometry (logical px inside the dialog surface). */
@@ -40,6 +71,17 @@ typedef struct {
     int x, y, w, h;
     WdSettingWidgetKind kind;
 } WdSettingWidget;
+
+typedef struct {
+    char name[WD_SETTINGS_NAME_MAX];
+    bool is_dir;
+} WdSettingsBrowseEntry;
+
+typedef enum {
+    WD_BROWSE_NONE = 0,
+    WD_BROWSE_IMPORT,
+    WD_BROWSE_EXPORT,
+} WdBrowseMode;
 
 typedef struct WdSettings {
     WaylandState *wl;
@@ -61,11 +103,12 @@ typedef struct WdSettings {
     int hover;              /* widget under pointer, -1 = none */
     int drag;               /* slider being dragged, -1 = none */
 
+    int tab;                /* active sidebar category (0..3) */
     WdSettingWidget widgets[WD_SK_COUNT];
 
-    /* Slider numeric-entry state: edit_kind is the slider widget whose value
-     * is being typed into (WD_SK_COUNT = not editing), edit_buf holds the
-     * ASCII digits, edit_cursor is the insertion point in bytes. */
+    /* Sliders' numeric-entry state: edit_kind is the slider widget whose
+     * value is being typed into (WD_SK_COUNT = not editing), edit_buf holds
+     * the ASCII digits, edit_cursor is the insertion point in bytes. */
     int edit_kind;
     char edit_buf[16];
     int edit_cursor;
@@ -74,6 +117,25 @@ typedef struct WdSettings {
     uint64_t last_press_time_ms;
     int last_press_x, last_press_y;
     int last_press_widget;
+
+    /* Config file path (shown on the config page, used for "open location"
+     * and as the starting directory of the file browser). */
+    char config_path[WD_SETTINGS_PATH_MAX];
+
+    /* Last action result, shown on the config page / in the browser. */
+    char status[512];
+    bool status_ok;
+
+    /* In-dialog file browser state (import / export). */
+    WdBrowseMode browse_mode;
+    char browse_dir[WD_SETTINGS_PATH_MAX];
+    WdSettingsBrowseEntry browse_entries[WD_SETTINGS_BROWSE_MAX];
+    int browse_count;
+    int browse_selected;
+    int browse_scroll;
+    bool export_editing;
+    char export_name[WD_SETTINGS_NAME_MAX];
+    int export_cursor;
 
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);
@@ -95,6 +157,10 @@ void settings_set_on_change(WdSettings *s,
 
 /* Re-point the dialog at a (hot-reloaded) config. */
 void settings_refresh_cfg(WdSettings *s, WaydockConfig *cfg);
+
+/* Set the path of the config file the dialog represents (for display and
+ * for "open config location"). */
+void settings_set_config_path(WdSettings *s, const char *path);
 
 /* Pointer events (surface-local logical coords). */
 void settings_handle_enter(WdSettings *s, int x, int y);

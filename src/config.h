@@ -85,6 +85,11 @@ bool config_load_default(WaydockConfig *cfg, const char **err);
  * if none exists. The pointer is valid until the next call. */
 const char *config_default_path(void);
 
+/* Preferred path to write a config file to when none exists yet:
+ * $XDG_CONFIG_HOME/waydock/waydock.conf or ~/.config/waydock/waydock.conf.
+ * The returned pointer is valid until the next call. */
+const char *config_default_write_path(void);
+
 /* Free everything owned by cfg and reset it to defaults. */
 void config_free(WaydockConfig *cfg);
 

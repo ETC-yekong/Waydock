@@ -270,6 +270,22 @@ const char *config_default_path(void) {
     return NULL;
 }
 
+const char *config_default_write_path(void) {
+    static char path[512];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    if (xdg && *xdg) {
+        snprintf(path, sizeof(path), "%s/waydock/waydock.conf", xdg);
+        return path;
+    }
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        snprintf(path, sizeof(path), "%s/.config/waydock/waydock.conf", home);
+        return path;
+    }
+    snprintf(path, sizeof(path), "/etc/waydock/waydock.conf");
+    return path;
+}
+
 void config_free(WaydockConfig *cfg) {
     free(cfg->icon_theme);
     free(cfg->output);
