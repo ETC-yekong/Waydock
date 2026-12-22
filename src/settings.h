@@ -38,6 +38,7 @@ typedef enum {
     WD_SK_TAB_ICONS,
     WD_SK_TAB_LAUNCHER,
     WD_SK_TAB_CONFIG,
+    WD_SK_TAB_ABOUT,
     /* position page */
     WD_SK_POS_BOTTOM,
     WD_SK_POS_TOP,
@@ -102,6 +103,8 @@ typedef enum {
     WD_SK_BTN_OPEN_CONFIG = WD_SK_L_DEL_BASE + WD_SETTINGS_LAUNCHER_ROWS,
     WD_SK_BTN_IMPORT,
     WD_SK_BTN_EXPORT,
+    /* about page */
+    WD_SK_BTN_ABOUT_GITHUB,
     /* footer buttons */
     WD_SK_BTN_APPLY,
     WD_SK_BTN_CLOSE,

@@ -50,10 +50,12 @@
 #define TAB_ICONS 5
 #define TAB_LAUNCHER 6
 #define TAB_CONFIG 7
+#define TAB_ABOUT 8
 
 #ifndef WAYDOCK_VERSION
 #define WAYDOCK_VERSION "dev"
 #endif
+#define WAYDOCK_GITHUB_URL "https://github.com/ETC-yekong/Waydock"
 
 /* Max characters in the numeric entry box. */
 #define SETTINGS_EDIT_MAX 6
@@ -321,6 +323,16 @@ static void spawn_open(const char *target) {
     }
     int st;
     waitpid(pid, &st, 0);
+}
+
+/* Open an http(s) URL in the default browser (used by the About page). */
+static void spawn_url(const char *url) {
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "xdg-open %s", url);
+    if (!app_launch_command(cmd)) {
+        snprintf(cmd, sizeof(cmd), "gio open %s", url);
+        app_launch_command(cmd);
+    }
 }
 
 /* ---------------- layer surface events ---------------- */
@@ -825,7 +837,7 @@ static void settings_layout(WdSettings *s) {
         return;
     }
 
-    for (int i = 0; i < 8; i++)
+    for (int i = 0; i < 9; i++)
         set_widget(s, (WdSettingWidgetKind)(WD_SK_TAB_POS + i),
                    SETTINGS_TAB_X, SETTINGS_TAB_Y0 + i * SETTINGS_TAB_STEP,
                    SETTINGS_TAB_W, SETTINGS_TAB_H);
@@ -919,6 +931,8 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, 118, 240, 34);
         set_widget(s, WD_SK_BTN_IMPORT, x, 162, 240, 34);
         set_widget(s, WD_SK_BTN_EXPORT, x, 206, 240, 34);
+    } else if (s->tab == TAB_ABOUT) {
+        set_widget(s, WD_SK_BTN_ABOUT_GITHUB, x, 348, 230, 34);
     }
 }
 
@@ -1299,6 +1313,15 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
             }
         }
         break;
+    case 8: /* about: circled info */
+        cairo_arc(cr, cx, cy, 7.5, 0, 2 * M_PI);
+        cairo_stroke(cr);
+        cairo_arc(cr, cx, cy - 3.4, 1.25, 0, 2 * M_PI);
+        cairo_fill(cr);
+        cairo_move_to(cr, cx, cy - 0.8);
+        cairo_line_to(cr, cx, cy + 4.4);
+        cairo_stroke(cr);
+        break;
     default:
         break;
     }
@@ -1306,8 +1329,8 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
 }
 
 static void paint_tabs(WdSettings *s, cairo_t *cr) {
-    static const char *names[8] = { "位置", "尺寸", "行为", "美化",
-                                    "组件", "图标", "启动器", "配置" };
+    static const char *names[9] = { "位置", "尺寸", "行为", "美化", "组件",
+                                    "图标", "启动器", "配置", "关于" };
     /* App tile in the sidebar header. */
     cairo_pattern_t *g = cairo_pattern_create_linear(0, 16, 0, 44);
     cairo_pattern_add_color_stop_rgba(g, 0.0, 0.32, 0.60, 1.0, 1.0);
@@ -1332,7 +1355,7 @@ static void paint_tabs(WdSettings *s, cairo_t *cr) {
     cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
     text_draw(cr, 52, 47, "设置");
 
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 9; i++) {
         const WdSettingWidget *t = &s->widgets[WD_SK_TAB_POS + i];
         bool active = (s->tab == i);
         bool hover = (s->hover == WD_SK_TAB_POS + i);
@@ -1738,10 +1761,88 @@ static void paint_config_page(WdSettings *s, cairo_t *cr) {
                      s->status_ok);
 }
 
+static void paint_about_page(WdSettings *s, cairo_t *cr) {
+    /* App identity card. */
+    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 116);
+    double tile = 56;
+    double tx = SETTINGS_CX, ty = 104;
+    rounded_rect(cr, tx, ty, tile, tile, 14);
+    cairo_pattern_t *tg =
+        cairo_pattern_create_linear(0, ty, 0, ty + tile);
+    cairo_pattern_add_color_stop_rgba(tg, 0.0, 0.32, 0.60, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgba(tg, 1.0, 0.12, 0.38, 0.86, 1.0);
+    cairo_set_source(cr, tg);
+    cairo_fill_preserve(cr);
+    cairo_pattern_destroy(tg);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.22);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    text_set_font(cr, 28.0, 1);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.97);
+    {
+        double ww = text_width(28.0, "W");
+        text_draw(cr, tx + (tile - ww) / 2.0, ty + tile / 2.0 + 10, "W");
+    }
+
+    double text_x = SETTINGS_CX + 76;
+    text_set_font(cr, 23.0, 1);
+    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+    text_draw(cr, text_x, 124, "Waydock");
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+    text_draw(cr, text_x, 147, "轻量、可自定义的原生 Wayland Dock");
+
+    char ver[64];
+    snprintf(ver, sizeof(ver), "版本 %s", WAYDOCK_VERSION);
+    text_set_font(cr, 11.5, 0);
+    double vw = text_width(11.5, ver);
+    rounded_rect(cr, text_x, 158, vw + 20, 22, 11);
+    cairo_set_source_rgba(cr, 0.24, 0.53, 0.99, 0.18);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.40, 0.62, 1.0, 0.35);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, 0.58, 0.75, 1.0, 1.0);
+    text_draw(cr, text_x + 10, 173, ver);
+
+    /* Project information card. */
+    draw_card(cr, SETTINGS_CARD_X, 214, SETTINGS_CARD_W, 196);
+    draw_section(cr, SETTINGS_CX, 234, "项目信息");
+    static const char *labels[3] = { "作者", "许可证", "GitHub" };
+    static const char *values[3] = { "ETC-yekong", "MIT",
+                                     WAYDOCK_GITHUB_URL };
+    for (int i = 0; i < 3; i++) {
+        double y = 260 + i * 34;
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, 0.60, 0.64, 0.72, 1.0);
+        text_draw(cr, SETTINGS_CX, y, labels[i]);
+        if (i == 2)
+            cairo_set_source_rgba(cr, 0.58, 0.75, 1.0, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.93, 0.94, 0.97, 1.0);
+        draw_text_clip(cr, SETTINGS_CX + 96, y, SETTINGS_CW - 96, 13.0,
+                       values[i]);
+        if (i < 2) {
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.05);
+            cairo_rectangle(cr, SETTINGS_CX + 8, y + 13, SETTINGS_CW - 16, 1);
+            cairo_fill(cr);
+        }
+    }
+
+    const WdSettingWidget *gh = &s->widgets[WD_SK_BTN_ABOUT_GITHUB];
+    draw_button(cr, gh->x, gh->y, gh->w, gh->h, "打开 GitHub 仓库",
+                s->hover == WD_SK_BTN_ABOUT_GITHUB, true);
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
+    draw_text_clip(cr, gh->x + gh->w + 14, gh->y + 21,
+                   SETTINGS_CARD_X + SETTINGS_CARD_W - gh->x - gh->w - 28,
+                   12.0, "在默认浏览器中打开");
+}
+
 static void paint_main(WdSettings *s, cairo_t *cr) {
-    static const char *titles[8] = { "位置", "尺寸", "行为", "美化",
-                                     "组件", "图标", "启动器", "配置" };
-    static const char *descs[8] = {
+    static const char *titles[9] = { "位置", "尺寸", "行为", "美化", "组件",
+                                     "图标", "启动器", "配置", "关于" };
+    static const char *descs[9] = {
         "选择 Dock 停靠的屏幕边缘、对齐方式与边距",
         "调整 Dock 的厚度、图标大小和内边距",
         "控制哪些应用显示，以及点击图标时的行为",
@@ -1750,6 +1851,7 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
         "为指定应用替换自定义图标",
         "添加自定义的程序坞启动项",
         "导入、导出或打开配置文件所在目录",
+        "软件信息、作者与项目链接",
     };
     paint_tabs(s, cr);
 
@@ -1803,6 +1905,7 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     case TAB_ICONS:    paint_icons_page(s, cr); break;
     case TAB_LAUNCHER: paint_launcher_page(s, cr); break;
     case TAB_CONFIG:   paint_config_page(s, cr); break;
+    case TAB_ABOUT:    paint_about_page(s, cr); break;
     default: break;
     }
 }
@@ -2393,6 +2496,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         case WD_SK_TAB_BEHAVIOR: case WD_SK_TAB_BEAUTY:
         case WD_SK_TAB_WIDGETS: case WD_SK_TAB_ICONS:
         case WD_SK_TAB_LAUNCHER: case WD_SK_TAB_CONFIG:
+        case WD_SK_TAB_ABOUT:
             s->tab = wd - WD_SK_TAB_POS;
             s->status[0] = '\0';
             s->hover = wd;
@@ -2679,6 +2783,9 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         case WD_SK_BTN_EXPORT:
             browse_start(s, WD_BROWSE_EXPORT);
             settings_render(s);
+            break;
+        case WD_SK_BTN_ABOUT_GITHUB:
+            spawn_url(WAYDOCK_GITHUB_URL);
             break;
         case WD_SK_BTN_BROWSE_UP:
             browse_go_up(s);
