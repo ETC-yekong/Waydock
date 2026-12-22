@@ -130,6 +130,13 @@ typedef struct WdSettings {
     int hover;              /* widget under pointer, -1 = none */
     int drag;               /* slider being dragged, -1 = none */
 
+    /* Dialog position on the output (logical px) and window-drag state.
+     * Pressing an empty area / title bar grabs the window; motion moves it
+     * via the layer-surface margin. */
+    int pos_left, pos_top;
+    bool dragging;
+    int drag_grab_x, drag_grab_y;
+
     int tab;                /* active sidebar category */
     WdSettingWidget widgets[WD_SK_COUNT];
 

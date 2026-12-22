@@ -1406,26 +1406,47 @@ void settings_render(WdSettings *s) {
 
 /* ---------------- open/close ---------------- */
 
+/* Output logical size used for placement/clamping. */
+static void settings_output_size(const WdSettings *s, int *ow, int *oh) {
+    int w = s->output ? s->output->logical_width : s->wl->output_width_logical;
+    int h = s->output ? s->output->logical_height
+                      : s->wl->output_height_logical;
+    if (w <= 0) w = 1700;
+    if (h <= 0) h = 1000;
+    *ow = w;
+    *oh = h;
+}
+
+/* Move the dialog to (left, top) on the output, clamped so it stays fully
+ * visible. The layer surface is anchored top|left, so the position is applied
+ * as its top/left margins (takes effect on the next wl_surface commit). */
+static void settings_set_pos(WdSettings *s, int left, int top) {
+    int ow, oh;
+    settings_output_size(s, &ow, &oh);
+    int w = s->width > 0 ? s->width : SETTINGS_W;
+    int h = s->height > 0 ? s->height : SETTINGS_H;
+    if (left > ow - w) left = ow - w;
+    if (top > oh - h) top = oh - h;
+    if (left < 0) left = 0;
+    if (top < 0) top = 0;
+    s->pos_left = left;
+    s->pos_top = top;
+    if (s->layer_surface) {
+        zwlr_layer_surface_v1_set_margin(s->layer_surface, s->pos_top, 0, 0,
+                                         s->pos_left);
+    }
+}
+
 /* Place the dialog centered on the output. */
 static void settings_place(WdSettings *s) {
-    int w = s->width, h = s->height;
-    int output_w = s->output ? s->output->logical_width
-                             : s->wl->output_width_logical;
-    int output_h = s->output ? s->output->logical_height
-                             : s->wl->output_height_logical;
-    if (output_w <= 0) output_w = 1700;
-    if (output_h <= 0) output_h = 1000;
-
-    int margin_left = (output_w - w) / 2;
-    int margin_top = (output_h - h) / 2;
-    if (margin_left < 0) margin_left = 0;
-    if (margin_top < 0) margin_top = 0;
-
+    int w = s->width > 0 ? s->width : SETTINGS_W;
+    int h = s->height > 0 ? s->height : SETTINGS_H;
+    int ow, oh;
+    settings_output_size(s, &ow, &oh);
     uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
                       ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
     zwlr_layer_surface_v1_set_anchor(s->layer_surface, anchor);
-    zwlr_layer_surface_v1_set_margin(s->layer_surface,
-                                     margin_top, 0, 0, margin_left);
+    settings_set_pos(s, (ow - w) / 2, (oh - h) / 2);
 }
 
 void settings_open(WdSettings *s, WdOutput *output) {
@@ -1451,6 +1472,9 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->height = h;
     s->hover = -1;
     s->drag = -1;
+    s->dragging = false;
+    s->drag_grab_x = 0;
+    s->drag_grab_y = 0;
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
@@ -1482,6 +1506,7 @@ void settings_close(WdSettings *s) {
     s->has_pointer = false;
     s->hover = -1;
     s->drag = -1;
+    s->dragging = false;
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
@@ -1531,12 +1556,29 @@ void settings_handle_enter(WdSettings *s, int x, int y) {
 void settings_handle_leave(WdSettings *s) {
     s->has_pointer = false;
     s->drag = -1;
+    s->dragging = false;
     if (s->hover != -1) { s->hover = -1; settings_render(s); }
 }
 
 void settings_handle_motion(WdSettings *s, int x, int y) {
     s->pointer_x = x;
     s->pointer_y = y;
+
+    /* Window drag: move the dialog by its title bar / empty area. Surface
+     * local coordinates change as the surface moves, so recompute the output
+     * position from the current window position and keep the grab offset. */
+    if (s->dragging) {
+        int out_x = s->pos_left + x;
+        int out_y = s->pos_top + y;
+        settings_set_pos(s, out_x - s->drag_grab_x, out_y - s->drag_grab_y);
+        if (s->surface) wl_surface_commit(s->surface);
+        if (s->hover != -1) {
+            s->hover = -1;
+            settings_render(s);
+        }
+        return;
+    }
+
     settings_layout(s);
 
     /* Dragging a slider: update its value from the pointer x. This is
@@ -1596,7 +1638,18 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
     int wd = settings_widget_at(s, x, y);
 
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        if (wd == WD_SK_COUNT) return true; /* outside any widget: keep open */
+        if (wd == WD_SK_COUNT) {
+            /* Empty area (title bar / background): start dragging the dialog.
+             * A simple click without motion keeps the dialog open. */
+            s->dragging = true;
+            s->drag_grab_x = x;
+            s->drag_grab_y = y;
+            s->export_editing = false;
+            s->launcher_edit_field = 0;
+            s->edit_kind = WD_SK_COUNT;
+            s->drag = -1;
+            return true;
+        }
 
         WdSettingWidgetKind kind = (WdSettingWidgetKind)wd;
         /* Leave any field edit unless the click targets that field. */
@@ -1865,6 +1918,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             break;
         }
     } else { /* release */
+        s->dragging = false;
         if (s->drag >= 0) {
             s->drag = -1;
             if (s->on_change) s->on_change(s->on_change_userdata, false);
