@@ -1611,11 +1611,46 @@ static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
                       dock);
 }
 
-/* Open the desktop trash (freedesktop trash:// URI) in the user's default
- * file manager. Falls back to gio when xdg-open is unavailable. */
+static bool dock_launch_trash_with(const char *prog, const char *uri) {
+    if (!prog || !*prog) return false;
+    char *path = g_find_program_in_path(prog);
+    if (!path) return false;
+    g_free(path);
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "%s %s", prog, uri);
+    return app_launch_command(cmd);
+}
+
+/* Open the desktop trash. xdg-open often has no x-scheme-handler/trash
+ * handler registered (and may fall back to an unrelated inode/directory
+ * handler such as a terminal), so try real file managers explicitly first
+ * and keep xdg-open/gio only as a last resort. */
 bool dock_open_trash(void) {
+    const char *desktop = g_getenv("XDG_CURRENT_DESKTOP");
+    static const char *thunar_first[] = { "thunar", "nautilus", "nemo",
+                                          "caja", "dolphin", "pcmanfm-qt",
+                                          "pcmanfm", NULL };
+    static const char *nautilus_first[] = { "nautilus", "thunar", "nemo",
+                                            "caja", "dolphin", "pcmanfm-qt",
+                                            "pcmanfm", NULL };
+    static const char *dolphin_first[] = { "dolphin", "thunar", "nautilus",
+                                           "nemo", "caja", "pcmanfm-qt",
+                                           "pcmanfm", NULL };
+    const char **order = thunar_first;
+    if (desktop) {
+        if (g_strstr_len(desktop, -1, "GNOME"))
+            order = nautilus_first;
+        else if (g_strstr_len(desktop, -1, "KDE"))
+            order = dolphin_first;
+    }
+    for (int i = 0; order[i]; i++) {
+        const char *uri =
+            !strcmp(order[i], "dolphin") ? "trash:/" : "trash:///";
+        if (dock_launch_trash_with(order[i], uri)) return true;
+    }
     if (app_launch_command("xdg-open trash:///")) return true;
-    return app_launch_command("gio open trash:///");
+    if (app_launch_command("gio open trash:///")) return true;
+    return false;
 }
 
 /* Persist the current item order into cfg->layout. Running items that are
