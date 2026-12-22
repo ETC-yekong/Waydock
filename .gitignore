@@ -2,4 +2,5 @@ build/
 build-*/
 *.o
 *.png
+!docs/*.png
 /dist/

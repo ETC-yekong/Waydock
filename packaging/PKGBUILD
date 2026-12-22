@@ -45,4 +45,7 @@ package() {
   install -Dm644 LICENSE "${pkgdir}/usr/share/doc/${pkgname}/LICENSE"
   install -Dm644 packaging/INSTALL.md \
     "${pkgdir}/usr/share/doc/${pkgname}/INSTALL.md"
+  install -d "${pkgdir}/usr/share/doc/${pkgname}/docs"
+  install -m644 docs/*.png docs/waydock.conf.example \
+    "${pkgdir}/usr/share/doc/${pkgname}/docs/"
 }

@@ -35,6 +35,8 @@ strip "$work/tree/waydock-$ver-linux-x86_64/waydock" 2>/dev/null || true
 
 cp packaging/waydock.conf packaging/INSTALL.md README.md LICENSE \
     "$work/tree/waydock-$ver-linux-x86_64/"
+cp -r docs "$work/tree/waydock-$ver-linux-x86_64/"
+chmod 644 "$work/tree/waydock-$ver-linux-x86_64/docs/waydock.conf.example"
 chmod 755 "$work/tree/waydock-$ver-linux-x86_64/waydock"
 chmod 644 "$work/tree/waydock-$ver-linux-x86_64/waydock.conf" \
     "$work/tree/waydock-$ver-linux-x86_64/INSTALL.md" \

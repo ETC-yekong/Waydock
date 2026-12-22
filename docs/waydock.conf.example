@@ -1,0 +1,68 @@
+# Waydock configuration example
+# 配置文件搜索顺序:
+#   $XDG_CONFIG_HOME/waydock/waydock.conf
+#   ~/.config/waydock/waydock.conf
+#   /etc/waydock/waydock.conf
+
+[dock]
+position = bottom        # bottom | top | left | right
+align = center           # center | start | end
+layer = top              # bottom | top | overlay
+width = 0                # 0 = 自动适应内容宽度，否则为固定长度
+thickness = 64           # 水平 Dock 的高度 / 垂直 Dock 的宽度
+icon-size = 48
+icon-spacing = 8
+padding = 8
+margin = 0               # 与屏幕边缘的间距
+corner-radius = 12
+# output = HDMI-A-1      # 选择输出显示器，留空使用当前输出
+# background = /path/to/background.png   # 可选：自定义背景图片
+
+[style]
+background-color = 1e1e2ecc   # RRGGBB 或 RRGGBBAA
+effect = none                 # none/solid | acrylic | frosted | liquid
+# border-color / border-width 为旧版键，仍会被读取但不再绘制
+
+[icons]
+# theme = Adwaita            # 图标主题，留空使用系统默认主题
+# pack = /path/to/icon-pack  # 自定义图标包目录，优先级高于系统主题
+style = symbolic             # symbolic | full
+theme-size = 48
+# override = firefox|/home/you/Pictures/firefox.svg
+# override = kitty|kitty
+
+[behavior]
+show-running = true          # 显示未写入 [layout] 的运行中应用
+show-window-count = true     # 图标右下角显示窗口数量
+click-activate = true        # 点击运行中的应用时激活已有窗口
+animations = true            # 悬停放大 / 启动跳动动画
+# show-pinned = false        # 旧版开关，现由 [layout] 管理固定条目
+
+[layout]
+# Dock 中条目的顺序。支持以下格式:
+#   app|<.desktop id 或路径>
+#   launcher|<名称>|<图标>|<命令>
+#   widget|<组件类型>
+#   divider
+entry = launcher|终端|utilities-terminal|kitty
+entry = widget|clock
+entry = widget|date
+entry = widget|cpu
+entry = widget|mem
+entry = divider
+entry = app|firefox
+entry = widget|trash
+
+# 可用组件类型:
+#   clock  日期 + 时间
+#   date   星期 + 日期
+#   cpu    CPU 使用率
+#   mem    内存使用率
+#   disk   根分区使用率
+#   net    网络实时速率
+#   uptime 系统运行时间
+#   battery 电池电量
+#   trash  回收站（空/满状态，点击打开回收站）
+
+# 旧版的 [pinned] / [launchers] 在加载时会自动迁移到 [layout]，
+# 迁移后旧列表会被清空；新配置建议只使用 [layout]。

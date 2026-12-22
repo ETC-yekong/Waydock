@@ -1,163 +1,243 @@
-# Waydock
+<p align="center">
+  <img src="docs/logo.png" width="120" alt="Waydock Logo">
+</p>
 
-**当前版本：0.0.8-dev**
+<h1 align="center">Waydock</h1>
 
-Waydock 是一个**原生 Wayland 停靠栏（Dock）**，轻量、简洁、可自定义。
+<p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
-它使用 C 编写，通过 `wlr-layer-shell` 协议停靠在屏幕边缘，用 Cairo 做软件渲染（shm），无需 GPU 加速即可工作。参考了 [waybar](https://github.com/Alexays/Waybar) 的架构思路，但 waydock 专注于做 Dock（应用启动器 + 任务栏），而不是状态栏。
+<p align="center">
+  <strong>当前版本：0.0.8-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+</p>
+
+---
+
+Waydock 是一个用 C 编写的原生 Wayland Dock，通过 `wlr-layer-shell` 停靠在屏幕边缘，使用 Cairo 进行软件渲染（`wl_shm`），不需要 GPU 加速。
+
+它专注于 Dock 本身：应用启动、运行中窗口、桌面组件和分区布局；架构思路参考了 [waybar](https://github.com/Alexays/Waybar)，UI 采用简洁的 macOS / KDE 风格。
+
+> Waydock 是终端程序，**不创建桌面快捷方式，也不包含 `.desktop` 文件**。安装后直接在终端执行 `waydock` 即可，推荐通过脚本或系统包管理器安装。
+
+## 截图
+
+<p align="center">
+  <img src="docs/screenshot-settings.png" width="640" alt="Waydock 设置界面">
+</p>
+
+<p align="center">
+  <img src="docs/screenshot-dock.png" width="720" alt="Waydock Dock 与内置组件">
+</p>
 
 ## 特性
 
-- ✅ **原生 Wayland**：直接使用 `wlr-layer-shell` 协议，无 X11 依赖
-- ✅ **轻量**：单二进制，软件渲染，无 GPU 依赖，内存占用小
-- ✅ **应用启动器**：固定（pin）应用，点击启动
-- ✅ **任务栏**：通过 `foreign-toplevel` 协议显示运行中的窗口并支持点击激活
-- ✅ **多窗口选择**：同一应用打开多个窗口时，点击图标弹出窗口列表供选择（当前窗口有圆点标记）
-- ✅ **窗口数角标**：图标右下角显示打开的窗口数量（1=圆点，2/3/4+=数字）
-- ✅ **图标主题**：遵循 freedesktop 图标主题规范，支持 symbolic / full 图标
-- ✅ **可自定义**：通过配置文件完全控制位置、尺寸、颜色、图标等
-- ✅ **现代化设置界面**：侧边栏 + 分组卡片的 macOS / KDE 风格界面，支持实时预览、草稿与应用
-- ✅ **关于页**：在设置中查看版本、作者、许可证与 GitHub 仓库链接，并可一键在浏览器中打开
-- ✅ **品牌 Logo**：Wave + Dock 矢量标识，应用于设置侧边栏与关于页
-- ✅ **导入图标**：支持自定义 PNG / SVG 图标路径
-- ✅ **自由排序 / 分区**：在 dock 上拖动图标或分隔线调整顺序与分区；右键分隔线/图标/空白处可直接增删分隔线
-- ✅ **Dock 小组件**：内置时钟、日期、CPU、内存、磁盘、网络速率、系统运行时间、电池、回收站共 9 个组件
-- ✅ **自定义应用图标**：可为指定应用设置自定义图标（图片路径或图标包内图标名）
+### Dock 与窗口
 
-## 依赖
+- 固定应用、自定义启动项与运行中应用
+- 通过 `foreign-toplevel` 协议显示运行中的窗口并支持点击激活
+- 同一应用有多个窗口时，点击图标弹出窗口选择菜单
+- 窗口数量角标（1 个为圆点，2/3/4+ 为数字）
+- 右键应用可启动、关闭所有窗口、固定/取消固定、设置或退出
+- 原生 Wayland 应用，不通过 XWayland 运行；仅支持 Wayland 会话
 
-构建依赖（Arch 包名）：
+### 布局、分区与组件
 
-- `gcc` / `cmake` / `ninja`
-- `wayland`（libwayland-client）
-- `wayland-protocols`（提供 wayland-scanner）
-- `cairo`
-- `glib2`
-- `librsvg`
-- `libxkbcommon`
-- `fontconfig`
+- 直接在 Dock 上拖动图标调整顺序，拖动分隔线调整分区
+- 右键分隔线可删除；右键图标/启动器/组件可在左侧或右侧添加分隔线
+- 右键 Dock 空白处可在末尾添加分隔线、打开设置或退出
+- 内置 9 个小组件，每秒自动刷新
+- 回收站组件使用 macOS 风格的垃圾桶图标：空桶/满桶状态自动切换，左键或右键菜单可打开系统回收站
+
+| 组件类型 | 显示内容 |
+|---|---|
+| `clock` | 日期（月/日）与时间 |
+| `date` | 星期与日期 |
+| `cpu` | CPU 使用率 |
+| `mem` | 内存使用率 |
+| `disk` | 根分区使用率 |
+| `net` | 网络实时速率（非回环接口合计） |
+| `uptime` | 系统运行时间 |
+| `battery` | 电池电量，缺失时显示 `--` |
+| `trash` | 回收站，空桶/满桶两种状态，可点击打开 |
+
+### 外观
+
+- 背景效果：纯色、亚克力、毛玻璃、液态玻璃
+- 图标主题（freedesktop 主题规范，支持 symbolic / full）、自定义图标包
+- 为单个应用覆盖自定义图标（图片路径或图标包内图标名）
+- 图标动画（悬停放大 / 启动跳动）、可调圆角、尺寸与边距
+- 品牌 Logo 与统一的深色设置界面
+
+### 设置界面
+
+右键 Dock 项目或空白处选择「设置」打开。设置支持草稿模式、实时预览、应用后保存，未应用退出会自动还原；还可以直接打开配置文件所在目录、导入/导出配置。
+
+设置页签包括：
+
+`位置` · `尺寸` · `行为` · `美化` · `组件` · `图标` · `启动器` · `配置` · `关于`
+
+## 运行要求
+
+- Wayland 桌面会话
+- 合成器需要实现：
+  - `wlr-layer-shell-unstable-v1`（必需）
+  - `wlr-foreign-toplevel-management-unstable-v1`（显示运行中窗口/任务栏功能）
+- 当前在 **niri 26.04** 上完成验证；其他实现上述协议的合成器也可尝试
+- 不支持 `wlr-layer-shell` 的合成器（例如 KDE Plasma 的 KWin）无法运行
+
+运行时依赖（Arch 包名）：
+
+`wayland` `cairo` `glib2` `librsvg` `libxkbcommon` `fontconfig`
+
+## 安装与运行
+
+### Arch Linux 包
+
+在仓库根目录运行：
 
 ```bash
-sudo pacman -S --needed gcc cmake ninja wayland wayland-protocols cairo glib2 \
-    librsvg libxkbcommon fontconfig
+./packaging/build-arch.sh
+sudo pacman -U dist/waydock-*.pkg.tar.zst
 ```
 
-## 构建
+安装后在终端直接运行：
+
+```bash
+waydock
+```
+
+包会安装：
+
+- `/usr/bin/waydock`
+- `/etc/waydock/waydock.conf`（默认配置）
+- `/usr/share/doc/waydock/`（README、INSTALL、LICENSE）
+
+Arch 的 `pkgver` 不允许包含连字符，因此包版本显示为 `0.0.8.dev-1`，程序运行时版本仍为 `waydock 0.0.8-dev`。
+
+### Linux 通用二进制包（x86_64）
+
+```bash
+./packaging/build-linux.sh
+tar -xzf dist/waydock-*-linux-x86_64.tar.gz
+cd waydock-*-linux-x86_64
+./waydock
+```
+
+也可以安装到系统：
+
+```bash
+sudo install -Dm755 waydock /usr/local/bin/waydock
+sudo install -Dm644 waydock.conf /etc/waydock/waydock.conf
+waydock
+```
+
+通用包内包含默认配置、README、LICENSE 和 `INSTALL.md`，按 `INSTALL.md` 说明安装运行依赖即可。两种安装包都不包含 `.desktop` 文件。
+
+### 从源码构建
+
+Arch 构建依赖：
+
+```bash
+sudo pacman -S --needed base-devel cmake ninja wayland cairo glib2 librsvg \
+    libxkbcommon fontconfig
+```
+
+使用 CMake 构建：
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-sudo cmake --install build   # 安装到 /usr/local/bin
+./build/waydock -v
 ```
 
-## 运行
+也可以使用 `./packaging/build-linux.sh` 或 `./packaging/build-arch.sh` 直接构建并生成安装包。
+
+命令行参数：
 
 ```bash
-waydock                # 使用默认配置
-waydock -c /path/to/waydock.conf   # 指定配置
+waydock                      # 启动（自动搜索配置文件）
+waydock -c /path/to/file     # 指定配置文件
+waydock -v                   # 显示版本
+waydock -h                   # 显示帮助
 ```
-
-## 二进制包
-
-`packaging/` 目录提供打包脚本。安装包只提供终端命令 `waydock`，不包含桌面快捷方式或 `.desktop` 文件。
-
-- **Linux 通用二进制包**（x86_64）：运行 `./packaging/build-linux.sh`，生成
-  `dist/waydock-<version>-linux-x86_64.tar.gz`。解压后可直接运行 `./waydock`，
-  或按包内 `INSTALL.md` 安装到系统。
-- **Arch Linux 包**：运行 `./packaging/build-arch.sh`，生成
-  `dist/waydock-<pkgver>-1-x86_64.pkg.tar.zst`，使用
-  `sudo pacman -U dist/waydock-*.pkg.tar.zst` 安装。
-
-打包需要 `gcc`、`pkg-config`、`wayland`（含 `wayland-scanner`）和运行依赖库；
-Arch 包还需要 `makepkg`。Arch 打包脚本从当前已提交的源码（`HEAD`）构建，
-不会把本地的配置改动打进包里。
 
 ## 配置
 
-配置文件搜索顺序：
+配置文件按以下顺序查找，使用第一个存在的文件：
 
 1. `$XDG_CONFIG_HOME/waydock/waydock.conf`
 2. `~/.config/waydock/waydock.conf`
 3. `/etc/waydock/waydock.conf`
 
-参考 [`config/waydock.conf`](config/waydock.conf) 了解全部选项。
+完整的配置项说明和注释示例见 [`docs/waydock.conf.example`](docs/waydock.conf.example)。
 
-### Dock 布局、分区与组件
+### Dock 布局
 
-Dock 中显示的条目由 `[layout]` 段按顺序定义：
+Dock 显示的条目由 `[layout]` 段按顺序定义：
 
 ```ini
 [layout]
 entry = launcher|终端|utilities-terminal|kitty
 entry = widget|clock
+entry = widget|date
 entry = widget|cpu
+entry = widget|mem
 entry = divider
 entry = app|firefox
-entry = app|org.gnome.Nautilus
-entry = widget|disk
-entry = widget|net
 entry = widget|trash
 ```
 
 条目格式：
 
-- `app|<desktop id>`：固定应用（旧版 `[pinned]` 会在加载时自动迁移到这里）
-- `launcher|<名称>|<图标>|<命令>`：自定义启动项（旧版 `[launchers]` 自动迁移）
-- `widget|<类型>`：内置组件，类型支持 `clock`（时钟）、`date`（日期）、`cpu`、`mem`（内存）、`disk`（磁盘）、`net`（网络速率）、`uptime`（运行时间）、`battery`（电池）、`trash`（回收站）。回收站使用 macOS 风格的垃圾桶图标：空桶与有文件时的状态不同，左键点击或右键菜单可打开系统回收站
-- `divider`：分区之间的分隔线
+| 格式 | 说明 |
+|---|---|
+| `app|<id>` | 固定应用；`id` 可以是 `.desktop` 文件 ID、`.desktop` 路径或应用 ID |
+| `launcher|<名称>|<图标>|<命令>` | 自定义启动项 |
+| `widget|<类型>` | 内置小组件，类型见上表 |
+| `divider` | 分隔线 |
 
-没有写入 `[layout]` 的运行中应用会动态追加到末尾。可在 dock 上直接拖动图标/分隔线调整顺序和分区；右键分隔线可删除它，右键图标可在左侧/右侧添加分隔线，右键 dock 空白处可在末尾添加分隔线。设置窗口的「组件」页也提供添加/删除入口。
+未写入 `[layout]` 的运行中应用会在 `show-running = true` 时自动追加到末尾，也可以在右键菜单中固定。旧版的 `[pinned]` / `[launchers]` 段会在加载时自动迁移到 `[layout]`。
 
 ### 自定义应用图标
 
-在 `[icons]` 段用 `override` 为指定应用覆盖图标（值为图片路径或图标包内的图标名）：
+在 `[icons]` 段用 `override` 覆盖指定应用的图标：
 
 ```ini
 [icons]
-override = kitty|/home/you/Pictures/kitty.svg
-override = firefox|my-firefox-icon
+override = firefox|/home/you/Pictures/firefox.svg
+override = kitty|kitty
 ```
 
-也可以在设置窗口的「图标」页填写应用 ID 并选择图片文件（PNG / SVG / XPM）。图标查找顺序：自定义覆盖 → 图标包 → 系统图标主题。
+也可以使用设置窗口的「图标」页，通过文件浏览器选择 PNG / SVG / XPM 图片。图标查找顺序为：自定义覆盖 → 自定义图标包 → 系统图标主题。
 
-### 导入自定义图标
+### 配置说明
 
-方式一：把 PNG/SVG 放到 `~/.local/share/icons/<主题>/` 下，遵循 freedesktop 图标主题结构。
+- 颜色格式为 `RRGGBB` 或 `RRGGBBAA` 十六进制值
+- `effect` 可选 `none`（或 `solid`）、`acrylic`、`frosted`、`liquid`
+- `border-color` / `border-width` 为旧版配置键，仍可读取但边框已不再绘制
+- 设置窗口的修改先保存在草稿中，点击「应用」后才会写入当前配置文件
 
-方式二：在 `.desktop` 文件的 `Icon=` 字段直接写绝对路径，例如：
+## 项目结构
 
-```ini
-Icon=/home/you/Pictures/my-icon.svg
-```
-
-Waydock 会直接加载该路径（支持 PNG 和 SVG，自动缩放到 `icon-size`）。
-
-## 支持的合成器
-
-Waydock 使用 `wlr-layer-shell` 协议，支持所有实现该协议的合成器，包括：
-
-- **niri**（推荐，已在 niri 26.04 上验证）
-- sway / swayfx
-- Hyprland
-- wayfire
-- river
-- KDE Plasma（KWin）
-
-## 工作原理
-
-```
-┌─────────────────────────────────────────┐
-│ main.c   事件循环 + 输入处理            │
-├─────────────────────────────────────────┤
-│ wayland.c  display/registry/seat/output │
-│ dock.c     layer-surface + Cairo 渲染   │
-│ app.c      .desktop 解析 + 启动         │
-│ icon.c     图标主题查找 + SVG/PNG 加载  │
-│ toplevel.c foreign-toplevel 任务栏      │
-│ config.c   配置文件解析                 │
-└─────────────────────────────────────────┘
+```text
+src/
+  main.c        事件循环、命令行参数与输入分发
+  wayland.c     Wayland registry / 输出 / 输入设备
+  dock.c        Dock surface、布局、渲染、组件与交互
+  menu.c        窗口选择菜单与右键菜单
+  settings.c    设置窗口（草稿、预览、配置页、关于页）
+  logo.c        Wave + Dock 矢量 Logo
+  app.c         .desktop 解析与应用启动
+  icon.c        图标主题 / 图标包 / PNG / SVG 加载
+  toplevel.c    foreign-toplevel 窗口管理
+  text.c        Cairo 文本渲染
+  config.c      配置解析、迁移与保存
+protocols/      wlr-layer-shell 等 Wayland 协议 XML
+packaging/      Linux / Arch Linux 打包脚本、PKGBUILD 与默认配置
+docs/           Logo、截图与配置示例
 ```
 
 ## 许可
 
-MIT
+[MIT License](LICENSE)
+
+作者：ETC-yekong · 仓库：[https://github.com/ETC-yekong/Waydock](https://github.com/ETC-yekong/Waydock)
