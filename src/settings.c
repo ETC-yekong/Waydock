@@ -1225,6 +1225,10 @@ static void draw_button(cairo_t *cr, int x, int y, int w, int h,
  * source color before calling; all strokes/fills use it. */
 static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
     cairo_save(cr);
+    /* Text drawing leaves a current point behind; without clearing it, the
+     * first cairo_arc() would connect that point to the icon with a stray
+     * diagonal line. */
+    cairo_new_path(cr);
     cairo_set_line_width(cr, 1.5);
     cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
     cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
@@ -1251,6 +1255,7 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
     case 2: /* behavior: toggle */
         rounded_rect(cr, cx - 8, cy - 5, 16, 10, 5);
         cairo_stroke(cr);
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx + 3.5, cy, 2.8, 0, 2 * M_PI);
         cairo_fill(cr);
         break;
@@ -1265,6 +1270,7 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
         cairo_line_to(cr, cx - 1.8, cy - 1.8);
         cairo_close_path(cr);
         cairo_fill(cr);
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx + 6, cy - 5.5, 1.4, 0, 2 * M_PI);
         cairo_fill(cr);
         break;
@@ -1278,6 +1284,7 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
     case 5: /* icons: picture */
         rounded_rect(cr, cx - 8, cy - 6.5, 16, 13, 2.5);
         cairo_stroke(cr);
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx - 3.5, cy - 2.2, 1.5, 0, 2 * M_PI);
         cairo_fill(cr);
         cairo_move_to(cr, cx - 6, cy + 4);
@@ -1308,16 +1315,20 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
         {
             double kxs[3] = { cx - 2.5, cx + 2.5, cx - 0.5 };
             for (int i = 0; i < 3; i++) {
+                cairo_new_sub_path(cr);
                 cairo_arc(cr, kxs[i], cy - 5 + i * 5, 2.0, 0, 2 * M_PI);
                 cairo_fill(cr);
             }
         }
         break;
     case 8: /* about: circled info */
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx, cy, 7.5, 0, 2 * M_PI);
         cairo_stroke(cr);
+        cairo_new_sub_path(cr);
         cairo_arc(cr, cx, cy - 3.4, 1.25, 0, 2 * M_PI);
         cairo_fill(cr);
+        cairo_new_sub_path(cr);
         cairo_move_to(cr, cx, cy - 0.8);
         cairo_line_to(cr, cx, cy + 4.4);
         cairo_stroke(cr);
