@@ -502,6 +502,8 @@ static void settings_teardown_surface(WdSettings *s) {
         s->shm_data = NULL;
         s->shm_size = 0;
     }
+    s->buffer_busy = false;
+    s->redraw_pending = false;
     if (s->layer_surface) {
         zwlr_layer_surface_v1_destroy(s->layer_surface);
         s->layer_surface = NULL;
@@ -1977,6 +1979,22 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
         paint_main(s, cr);
 }
 
+/* wl_buffer.release: the compositor has finished reading the frame. If a
+ * redraw was requested while the buffer was busy, perform it now. */
+static void settings_buffer_release(void *data, struct wl_buffer *buffer) {
+    (void)buffer;
+    WdSettings *s = data;
+    s->buffer_busy = false;
+    if (s->redraw_pending && s->visible) {
+        s->redraw_pending = false;
+        settings_render(s);
+    }
+}
+
+static const struct wl_buffer_listener settings_buffer_listener = {
+    .release = settings_buffer_release,
+};
+
 void settings_render(WdSettings *s) {
     if (!s->visible || !s->configured) return;
     int scale = settings_scale(s);
@@ -1985,6 +2003,12 @@ void settings_render(WdSettings *s) {
     int pw = w * scale, ph = h * scale;
     int stride = pw * 4;
     size_t size = (size_t)stride * ph;
+
+    /* Never modify the shm buffer while the compositor still owns it. */
+    if (s->buffer_busy) {
+        s->redraw_pending = true;
+        return;
+    }
 
     if (!s->buffer || s->shm_size != size) {
         if (s->buffer) { wl_buffer_destroy(s->buffer); s->buffer = NULL; }
@@ -1996,6 +2020,7 @@ void settings_render(WdSettings *s) {
         struct wl_shm_pool *pool = wl_shm_create_pool(s->wl->shm, fd, size);
         s->buffer = wl_shm_pool_create_buffer(pool, 0, pw, ph, stride,
                                               WL_SHM_FORMAT_ARGB8888);
+        wl_buffer_add_listener(s->buffer, &settings_buffer_listener, s);
         wl_shm_pool_destroy(pool);
         close(fd);
         s->shm_data = data;
@@ -2014,6 +2039,8 @@ void settings_render(WdSettings *s) {
     wl_surface_attach(s->surface, s->buffer, 0, 0);
     wl_surface_damage(s->surface, 0, 0, w, h);
     wl_surface_commit(s->surface);
+    s->buffer_busy = true;
+    s->redraw_pending = false;
 }
 
 /* ---------------- open/close ---------------- */

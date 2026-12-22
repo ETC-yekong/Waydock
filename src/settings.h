@@ -150,6 +150,11 @@ typedef struct WdSettings {
     struct wl_buffer *buffer;
     void *shm_data;
     size_t shm_size;
+    /* The single shm buffer is still being read by the compositor. Drawing
+     * into it before wl_buffer.release causes visible flicker, so renders are
+     * deferred until the current buffer is released. */
+    bool buffer_busy;
+    bool redraw_pending;
 
     bool visible;
     bool has_pointer;
