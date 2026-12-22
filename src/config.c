@@ -229,6 +229,16 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
         }
         return -1;
     }
+    /* Older config_save() wrote background images in a separate section. Keep
+     * reading that form while saving the canonical [dock] background key. */
+    if (!strcmp(section, "background")) {
+        if (!strcmp(key, "image")) {
+            set_str(&cfg->background_image, value);
+            cfg->has_background = true;
+            return 0;
+        }
+        return -1;
+    }
     return -1;
 }
 
@@ -745,6 +755,8 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "margin = %d\n", cfg->margin);
     fprintf(f, "corner-radius = %d\n", cfg->corner_radius);
     if (cfg->output) fprintf(f, "output = %s\n", cfg->output);
+    if (cfg->has_background && cfg->background_image)
+        fprintf(f, "background = %s\n", cfg->background_image);
     fprintf(f, "\n");
 
     fprintf(f, "[style]\n");
@@ -769,8 +781,6 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "animations = %s\n", bool_str(cfg->animations));
     fprintf(f, "\n");
 
-    if (cfg->has_background && cfg->background_image)
-        fprintf(f, "[background]\nimage = %s\n", cfg->background_image);
     if (cfg->layout_count > 0) {
         fprintf(f, "\n[layout]\n");
         for (int i = 0; i < cfg->layout_count; i++)

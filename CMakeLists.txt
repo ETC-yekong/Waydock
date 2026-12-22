@@ -17,6 +17,8 @@ pkg_check_modules(WAYLAND REQUIRED wayland-client)
 pkg_check_modules(CAIRO REQUIRED cairo)
 pkg_check_modules(GLIB REQUIRED glib-2.0)
 pkg_check_modules(RSVG REQUIRED librsvg-2.0)
+pkg_check_modules(XKBCOMMON REQUIRED xkbcommon)
+pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
 
 # ---- Protocol code generation ----
 set(PROTOCOL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/protocols)
@@ -71,6 +73,8 @@ target_include_directories(waydock PRIVATE
     ${CAIRO_INCLUDE_DIRS}
     ${GLIB_INCLUDE_DIRS}
     ${RSVG_INCLUDE_DIRS}
+    ${XKBCOMMON_INCLUDE_DIRS}
+    ${FONTCONFIG_INCLUDE_DIRS}
 )
 
 target_link_libraries(waydock
@@ -78,8 +82,10 @@ target_link_libraries(waydock
     ${CAIRO_LIBRARIES}
     ${GLIB_LIBRARIES}
     ${RSVG_LIBRARIES}
+    ${XKBCOMMON_LIBRARIES}
+    ${FONTCONFIG_LIBRARIES}
     m
 )
 
 install(TARGETS waydock RUNTIME DESTINATION bin)
-install(FILES config/waydock.conf DESTINATION share/waydock)
+install(FILES packaging/waydock.conf DESTINATION share/waydock)
