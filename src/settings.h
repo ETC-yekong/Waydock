@@ -137,6 +137,18 @@ typedef struct WdSettings {
     bool dragging;
     int drag_grab_x, drag_grab_y;
 
+    /* Fullscreen transparent input layer that receives all pointer events
+     * while the dialog is open. It never moves, so pointer coordinates are
+     * stable output-local values and dragging the dialog (moving the drawing
+     * surface via margins) cannot feed back into the coordinate math. */
+    struct wl_surface *input_surface;
+    struct zwlr_layer_surface_v1 *input_layer_surface;
+    struct wl_buffer *input_buffer;
+    void *input_shm;
+    size_t input_shm_size;
+    int input_w, input_h;
+    bool input_configured;
+
     int tab;                /* active sidebar category */
     WdSettingWidget widgets[WD_SK_COUNT];
 

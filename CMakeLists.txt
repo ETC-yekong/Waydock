@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(waydock VERSION 0.0.4.3 LANGUAGES C)
+project(waydock VERSION 0.0.4.4 LANGUAGES C)
 
-set(WAYDOCK_VERSION "0.0.4.3")
+set(WAYDOCK_VERSION "0.0.4.4")
 add_compile_definitions(WAYDOCK_VERSION="${WAYDOCK_VERSION}")
 
 set(CMAKE_C_STANDARD 11)

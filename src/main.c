@@ -283,6 +283,14 @@ static void key_sink_adapter(void *data, uint32_t keycode, bool pressed,
  * 3=settings dialog. */
 static int g_pointer_target = 0;
 
+/* The settings dialog's pointer input arrives on a fixed fullscreen layer
+ * (so its coordinates are output-local and don't depend on the dialog's
+ * moving drawing surface). Convert them to dialog-local coordinates. */
+static void settings_dialog_coords(int x, int y, int *lx, int *ly) {
+    *lx = x - g_settings->pos_left;
+    *ly = y - g_settings->pos_top;
+}
+
 static void pointer_enter(void *data, struct wl_pointer *pointer,
                           uint32_t serial, struct wl_surface *surface,
                           wl_fixed_t sx, wl_fixed_t sy) {
@@ -293,9 +301,11 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
     g_pointer_target = 0;
     g_dock = NULL;
     if (g_settings && settings_is_open(g_settings) &&
-        surface == g_settings->surface) {
+        surface == g_settings->input_surface) {
+        int lx, ly;
+        settings_dialog_coords(x, y, &lx, &ly);
         g_pointer_target = 3;
-        settings_handle_enter(g_settings, x, y);
+        settings_handle_enter(g_settings, lx, ly);
         return;
     }
     if (g_menu && surface == g_menu->surface) {
@@ -346,7 +356,9 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
     (void)data; (void)pointer; (void)time;
     int x = wl_fixed_to_int(sx), y = wl_fixed_to_int(sy);
     if (g_pointer_target == 3) {
-        settings_handle_motion(g_settings, x, y);
+        int lx, ly;
+        settings_dialog_coords(x, y, &lx, &ly);
+        settings_handle_motion(g_settings, lx, ly);
     } else if (g_pointer_target == 2) {
         menu_handle_motion(g_menu, x, y);
     } else if (g_pointer_target == 1 && g_dock) {

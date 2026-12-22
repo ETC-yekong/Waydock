@@ -279,6 +279,75 @@ static const struct zwlr_layer_surface_v1_listener settings_layer_listener = {
     .closed = settings_layer_closed,
 };
 
+/* ---------------- fullscreen pointer-input layer ---------------- */
+
+static void settings_input_render(WdSettings *s);
+
+static void settings_input_configure(void *data,
+                                     struct zwlr_layer_surface_v1 *ls,
+                                     uint32_t serial, uint32_t width,
+                                     uint32_t height) {
+    WdSettings *s = data;
+    s->input_configured = true;
+    s->input_w = (int)width;
+    s->input_h = (int)height;
+    zwlr_layer_surface_v1_ack_configure(ls, serial);
+    settings_input_render(s);
+}
+
+static void settings_input_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
+    (void)data;
+    (void)ls;
+}
+
+static const struct zwlr_layer_surface_v1_listener settings_input_listener = {
+    .configure = settings_input_configure,
+    .closed = settings_input_closed,
+};
+
+/* Attach a fully transparent buffer to the fixed fullscreen input surface.
+ * That surface only exists to receive pointer events with stable output-local
+ * coordinates while the dialog itself is moved via layer-surface margins. */
+static void settings_input_render(WdSettings *s) {
+    if (!s->input_surface || !s->input_configured) return;
+    int scale = settings_scale(s);
+    int w = s->input_w > 0 ? s->input_w : 1;
+    int h = s->input_h > 0 ? s->input_h : 1;
+    int pw = w * scale, ph = h * scale;
+    int stride = pw * 4;
+    size_t size = (size_t)stride * ph;
+
+    if (!s->input_buffer || s->input_shm_size != size) {
+        if (s->input_buffer) {
+            wl_buffer_destroy(s->input_buffer);
+            s->input_buffer = NULL;
+        }
+        if (s->input_shm) {
+            munmap(s->input_shm, s->input_shm_size);
+            s->input_shm = NULL;
+        }
+        int fd = settings_shm_file(size);
+        if (fd < 0) return;
+        void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (data == MAP_FAILED) {
+            close(fd);
+            return;
+        }
+        memset(data, 0, size); /* fully transparent */
+        struct wl_shm_pool *pool = wl_shm_create_pool(s->wl->shm, fd, size);
+        s->input_buffer = wl_shm_pool_create_buffer(
+            pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
+        wl_shm_pool_destroy(pool);
+        close(fd);
+        s->input_shm = data;
+        s->input_shm_size = size;
+    }
+    wl_surface_set_buffer_scale(s->input_surface, scale);
+    wl_surface_attach(s->input_surface, s->input_buffer, 0, 0);
+    wl_surface_damage(s->input_surface, 0, 0, w, h);
+    wl_surface_commit(s->input_surface);
+}
+
 /* ---------------- lifecycle ---------------- */
 static bool settings_create_surface(WdSettings *s) {
     if (s->surface) return true;
@@ -296,14 +365,69 @@ static bool settings_create_surface(WdSettings *s) {
     zwlr_layer_surface_v1_add_listener(s->layer_surface,
                                        &settings_layer_listener, s);
     zwlr_layer_surface_v1_set_exclusive_zone(s->layer_surface, -1);
+    /* The drawing surface ignores pointer input: the fixed fullscreen input
+     * surface created below receives it at stable output coordinates. */
+    struct wl_region *empty =
+        wl_compositor_create_region(s->wl->compositor);
+    if (empty) {
+        wl_surface_set_input_region(s->surface, empty);
+        wl_region_destroy(empty);
+    }
     /* Exclusive keyboard focus: while the settings dialog is open it owns
      * the keyboard so the numeric entry boxes can receive typed digits. */
     zwlr_layer_surface_v1_set_keyboard_interactivity(
         s->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
+
+    /* Fullscreen transparent pointer-input layer (never moves). */
+    s->input_surface = wl_compositor_create_surface(s->wl->compositor);
+    s->input_layer_surface = zwlr_layer_shell_v1_get_layer_surface(
+        s->wl->layer_shell, s->input_surface, out,
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-settings-input");
+    if (!s->input_layer_surface) {
+        wl_surface_destroy(s->input_surface);
+        s->input_surface = NULL;
+        zwlr_layer_surface_v1_destroy(s->layer_surface);
+        s->layer_surface = NULL;
+        wl_surface_destroy(s->surface);
+        s->surface = NULL;
+        return false;
+    }
+    zwlr_layer_surface_v1_add_listener(s->input_layer_surface,
+                                       &settings_input_listener, s);
+    zwlr_layer_surface_v1_set_exclusive_zone(s->input_layer_surface, -1);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        s->input_layer_surface,
+        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_set_anchor(
+        s->input_layer_surface,
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_size(s->input_layer_surface, 0, 0);
+    s->input_configured = false;
+    wl_surface_commit(s->input_surface);
     return true;
 }
 
 static void settings_teardown_surface(WdSettings *s) {
+    if (s->input_buffer) {
+        wl_buffer_destroy(s->input_buffer);
+        s->input_buffer = NULL;
+    }
+    if (s->input_shm) {
+        munmap(s->input_shm, s->input_shm_size);
+        s->input_shm = NULL;
+        s->input_shm_size = 0;
+    }
+    if (s->input_layer_surface) {
+        zwlr_layer_surface_v1_destroy(s->input_layer_surface);
+        s->input_layer_surface = NULL;
+    }
+    if (s->input_surface) {
+        wl_surface_destroy(s->input_surface);
+        s->input_surface = NULL;
+    }
+    s->input_configured = false;
     if (s->buffer) {
         wl_buffer_destroy(s->buffer);
         s->buffer = NULL;
@@ -1547,6 +1671,7 @@ static int settings_widget_at(const WdSettings *s, int x, int y) {
 }
 
 void settings_handle_enter(WdSettings *s, int x, int y) {
+    if (!s->visible) return;
     s->has_pointer = true;
     s->pointer_x = x;
     s->pointer_y = y;
@@ -1554,6 +1679,7 @@ void settings_handle_enter(WdSettings *s, int x, int y) {
 }
 
 void settings_handle_leave(WdSettings *s) {
+    if (!s->visible) return;
     s->has_pointer = false;
     s->drag = -1;
     s->dragging = false;
@@ -1561,16 +1687,22 @@ void settings_handle_leave(WdSettings *s) {
 }
 
 void settings_handle_motion(WdSettings *s, int x, int y) {
+    if (!s->visible) return;
     s->pointer_x = x;
     s->pointer_y = y;
 
-    /* Window drag: move the dialog by its title bar / empty area. Surface
-     * local coordinates change as the surface moves, so recompute the output
-     * position from the current window position and keep the grab offset. */
+    /* Window drag: the input layer is a fixed fullscreen surface, so `x`/`y`
+     * are stable dialog-local coordinates derived from output coordinates
+     * (main.c subtracts pos_left/pos_top). Keeping the grab offset therefore
+     * cannot feed back into the compositor's asynchronous margin updates. */
     if (s->dragging) {
         int out_x = s->pos_left + x;
         int out_y = s->pos_top + y;
         settings_set_pos(s, out_x - s->drag_grab_x, out_y - s->drag_grab_y);
+        /* Keep the stored pointer position consistent with the new window
+         * position (e.g. a subsequent button release/click without motion). */
+        s->pointer_x = out_x - s->pos_left;
+        s->pointer_y = out_y - s->pos_top;
         if (s->surface) wl_surface_commit(s->surface);
         if (s->hover != -1) {
             s->hover = -1;
@@ -1639,6 +1771,14 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
 
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (wd == WD_SK_COUNT) {
+            int dw = s->width > 0 ? s->width : SETTINGS_W;
+            int dh = s->height > 0 ? s->height : SETTINGS_H;
+            if (x < 0 || y < 0 || x >= dw || y >= dh) {
+                /* The fullscreen input layer catches clicks anywhere; a
+                 * click outside the dialog dismisses it without applying. */
+                settings_close(s);
+                return true;
+            }
             /* Empty area (title bar / background): start dragging the dialog.
              * A simple click without motion keeps the dialog open. */
             s->dragging = true;
