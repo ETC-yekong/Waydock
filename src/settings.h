@@ -147,13 +147,16 @@ typedef struct WdSettings {
     bool configured;
     int width, height;      /* logical size */
 
-    struct wl_buffer *buffer;
-    void *shm_data;
+    /* Double-buffered shm surfaces: a buffer is only reused after the
+     * compositor sent wl_buffer.release for it. A single buffer stalls because
+     * the compositor keeps the current surface buffer referenced until a new
+     * buffer is committed. */
+    struct wl_buffer *buffers[2];
+    void *shm_data[2];
     size_t shm_size;
-    /* The single shm buffer is still being read by the compositor. Drawing
-     * into it before wl_buffer.release causes visible flicker, so renders are
-     * deferred until the current buffer is released. */
-    bool buffer_busy;
+    int buf_pw, buf_ph;
+    bool buf_busy[2];
+    int buf_index;
     bool redraw_pending;
 
     bool visible;

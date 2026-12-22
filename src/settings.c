@@ -493,16 +493,21 @@ static void settings_teardown_surface(WdSettings *s) {
         s->input_surface = NULL;
     }
     s->input_configured = false;
-    if (s->buffer) {
-        wl_buffer_destroy(s->buffer);
-        s->buffer = NULL;
+    for (int b = 0; b < 2; b++) {
+        if (s->buffers[b]) {
+            wl_buffer_destroy(s->buffers[b]);
+            s->buffers[b] = NULL;
+        }
+        if (s->shm_data[b]) {
+            munmap(s->shm_data[b], s->shm_size);
+            s->shm_data[b] = NULL;
+        }
+        s->buf_busy[b] = false;
     }
-    if (s->shm_data) {
-        munmap(s->shm_data, s->shm_size);
-        s->shm_data = NULL;
-        s->shm_size = 0;
-    }
-    s->buffer_busy = false;
+    s->shm_size = 0;
+    s->buf_pw = 0;
+    s->buf_ph = 0;
+    s->buf_index = 0;
     s->redraw_pending = false;
     if (s->layer_surface) {
         zwlr_layer_surface_v1_destroy(s->layer_surface);
@@ -1979,12 +1984,12 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
         paint_main(s, cr);
 }
 
-/* wl_buffer.release: the compositor has finished reading the frame. If a
- * redraw was requested while the buffer was busy, perform it now. */
+/* wl_buffer.release: the compositor has finished reading that buffer slot.
+ * If a redraw was requested while both slots were busy, perform it now. */
 static void settings_buffer_release(void *data, struct wl_buffer *buffer) {
-    (void)buffer;
     WdSettings *s = data;
-    s->buffer_busy = false;
+    for (int b = 0; b < 2; b++)
+        if (s->buffers[b] == buffer) s->buf_busy[b] = false;
     if (s->redraw_pending && s->visible) {
         s->redraw_pending = false;
         settings_render(s);
@@ -2004,31 +2009,67 @@ void settings_render(WdSettings *s) {
     int stride = pw * 4;
     size_t size = (size_t)stride * ph;
 
-    /* Never modify the shm buffer while the compositor still owns it. */
-    if (s->buffer_busy) {
+    if (!s->buffers[0] || !s->buffers[1] || s->shm_size != size ||
+        s->buf_pw != pw || s->buf_ph != ph) {
+        /* The old buffers may still be in use by the compositor. Wait for
+         * their release before replacing them. */
+        if (s->buf_busy[0] || s->buf_busy[1]) {
+            s->redraw_pending = true;
+            return;
+        }
+        for (int b = 0; b < 2; b++) {
+            if (s->buffers[b]) {
+                wl_buffer_destroy(s->buffers[b]);
+                s->buffers[b] = NULL;
+            }
+            if (s->shm_data[b]) {
+                munmap(s->shm_data[b], s->shm_size);
+                s->shm_data[b] = NULL;
+            }
+            s->buf_busy[b] = false;
+        }
+        s->shm_size = size;
+        s->buf_pw = pw;
+        s->buf_ph = ph;
+        s->buf_index = 0;
+        for (int b = 0; b < 2; b++) {
+            int fd = settings_shm_file(size);
+            if (fd < 0) return;
+            void *data =
+                mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+            if (data == MAP_FAILED) { close(fd); return; }
+            struct wl_shm_pool *pool =
+                wl_shm_create_pool(s->wl->shm, fd, size);
+            s->buffers[b] = wl_shm_pool_create_buffer(
+                pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
+            wl_shm_pool_destroy(pool);
+            close(fd);
+            s->shm_data[b] = data;
+            if (s->buffers[b])
+                wl_buffer_add_listener(s->buffers[b],
+                                       &settings_buffer_listener, s);
+        }
+    }
+
+    /* Pick a slot the compositor has released. If both are still busy, defer
+     * the frame instead of overwriting a buffer that may be scanned out. */
+    int bi = -1;
+    for (int k = 0; k < 2; k++) {
+        int cand = (s->buf_index + k) & 1;
+        if (!s->buf_busy[cand]) {
+            bi = cand;
+            break;
+        }
+    }
+    if (bi < 0) {
         s->redraw_pending = true;
         return;
     }
-
-    if (!s->buffer || s->shm_size != size) {
-        if (s->buffer) { wl_buffer_destroy(s->buffer); s->buffer = NULL; }
-        if (s->shm_data) { munmap(s->shm_data, s->shm_size); s->shm_data = NULL; }
-        int fd = settings_shm_file(size);
-        if (fd < 0) return;
-        void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (data == MAP_FAILED) { close(fd); return; }
-        struct wl_shm_pool *pool = wl_shm_create_pool(s->wl->shm, fd, size);
-        s->buffer = wl_shm_pool_create_buffer(pool, 0, pw, ph, stride,
-                                              WL_SHM_FORMAT_ARGB8888);
-        wl_buffer_add_listener(s->buffer, &settings_buffer_listener, s);
-        wl_shm_pool_destroy(pool);
-        close(fd);
-        s->shm_data = data;
-        s->shm_size = size;
-    }
+    s->buf_index = bi ^ 1;
+    s->buf_busy[bi] = true;
 
     cairo_surface_t *surf = cairo_image_surface_create_for_data(
-        s->shm_data, CAIRO_FORMAT_ARGB32, pw, ph, stride);
+        s->shm_data[bi], CAIRO_FORMAT_ARGB32, pw, ph, stride);
     cairo_t *cr = cairo_create(surf);
     cairo_scale(cr, scale, scale);
     settings_paint(s, cr, w, h);
@@ -2036,10 +2077,9 @@ void settings_render(WdSettings *s) {
     cairo_surface_destroy(surf);
 
     wl_surface_set_buffer_scale(s->surface, scale);
-    wl_surface_attach(s->surface, s->buffer, 0, 0);
+    wl_surface_attach(s->surface, s->buffers[bi], 0, 0);
     wl_surface_damage(s->surface, 0, 0, w, h);
     wl_surface_commit(s->surface);
-    s->buffer_busy = true;
     s->redraw_pending = false;
 }
 
