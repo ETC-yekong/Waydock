@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 void config_set_defaults(WaydockConfig *cfg) {
@@ -41,6 +42,12 @@ void config_set_defaults(WaydockConfig *cfg) {
 
     cfg->launchers = NULL;
     cfg->launcher_count = 0;
+
+    cfg->layout = NULL;
+    cfg->layout_count = 0;
+
+    cfg->icon_overrides = NULL;
+    cfg->icon_override_count = 0;
 
     cfg->output = NULL;
 
@@ -122,6 +129,11 @@ static void append_launcher(WaydockConfig *cfg, const char *v) {
     cfg->launchers[cfg->launcher_count++] = strdup(v);
 }
 
+static void append_str(char ***arr, int *count, const char *v) {
+    *arr = realloc(*arr, (size_t)(*count + 1) * sizeof(char *));
+    (*arr)[(*count)++] = strdup(v);
+}
+
 /* Handle a key=value line under the given section. Returns 0 on success. */
 static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
                     const char *value) {
@@ -181,6 +193,9 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
             else if (!strcmp(value, "full")) cfg->icon_style = WD_ICON_STYLE_FULL;
             else return -1;
         } else if (!strcmp(key, "theme-size")) return parse_int(value, &cfg->icon_theme_size);
+        else if (!strcmp(key, "override")) {
+            append_str(&cfg->icon_overrides, &cfg->icon_override_count, value);
+        }
         else return -1;
         return 0;
     }
@@ -207,7 +222,60 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
         }
         return -1;
     }
+    if (!strcmp(section, "layout")) {
+        if (!strcmp(key, "entry")) {
+            append_str(&cfg->layout, &cfg->layout_count, value);
+            return 0;
+        }
+        return -1;
+    }
     return -1;
+}
+
+static void free_str_array(char **arr, int n) {
+    if (!arr) return;
+    for (int i = 0; i < n; i++) free(arr[i]);
+    free(arr);
+}
+
+/* Convert legacy [launchers]/[pinned] lists into the unified layout list.
+ * The layout list is canonical from then on; legacy lists are cleared. */
+static void migrate_legacy_layout(WaydockConfig *cfg) {
+    if (cfg->layout_count == 0 &&
+        (cfg->launcher_count > 0 || cfg->pinned_count > 0)) {
+        int cap = cfg->launcher_count + cfg->pinned_count +
+                  ((cfg->launcher_count > 0 && cfg->pinned_count > 0) ? 1 : 0);
+        char **arr = calloc((size_t)(cap > 0 ? cap : 1), sizeof(char *));
+        int n = 0;
+        for (int i = 0; i < cfg->launcher_count; i++) {
+            const char *raw = cfg->launchers[i];
+            size_t len = strlen(raw) + 10;
+            char *buf = malloc(len);
+            if (!buf) continue;
+            snprintf(buf, len, "launcher|%s", raw);
+            arr[n++] = buf;
+        }
+        if (cfg->launcher_count > 0 && cfg->pinned_count > 0)
+            arr[n++] = strdup("divider");
+        for (int i = 0; i < cfg->pinned_count; i++) {
+            const char *raw = cfg->pinned[i];
+            size_t len = strlen(raw) + 6;
+            char *buf = malloc(len);
+            if (!buf) continue;
+            snprintf(buf, len, "app|%s", raw);
+            arr[n++] = buf;
+        }
+        cfg->layout = arr;
+        cfg->layout_count = n;
+    }
+    if (cfg->layout_count > 0) {
+        free_str_array(cfg->pinned, cfg->pinned_count);
+        cfg->pinned = NULL;
+        cfg->pinned_count = 0;
+        free_str_array(cfg->launchers, cfg->launcher_count);
+        cfg->launchers = NULL;
+        cfg->launcher_count = 0;
+    }
 }
 
 bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
@@ -268,6 +336,7 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
     }
 
     fclose(f);
+    if (ok) migrate_legacy_layout(cfg);
     if (!ok && err) *err = errbuf;
     return ok;
 }
@@ -324,6 +393,11 @@ void config_free(WaydockConfig *cfg) {
     free(cfg->pinned);
     for (int i = 0; i < cfg->launcher_count; i++) free(cfg->launchers[i]);
     free(cfg->launchers);
+    for (int i = 0; i < cfg->layout_count; i++) free(cfg->layout[i]);
+    free(cfg->layout);
+    for (int i = 0; i < cfg->icon_override_count; i++)
+        free(cfg->icon_overrides[i]);
+    free(cfg->icon_overrides);
     config_set_defaults(cfg);
 }
 
@@ -355,6 +429,31 @@ void config_copy(WaydockConfig *dst, const WaydockConfig *src) {
             for (int i = 0; i < src->launcher_count; i++)
                 dst->launchers[i] =
                     src->launchers[i] ? strdup(src->launchers[i]) : NULL;
+        }
+    }
+    dst->layout = NULL;
+    dst->layout_count = 0;
+    if (src->layout_count > 0) {
+        dst->layout = calloc((size_t)src->layout_count, sizeof(char *));
+        if (dst->layout) {
+            dst->layout_count = src->layout_count;
+            for (int i = 0; i < src->layout_count; i++)
+                dst->layout[i] =
+                    src->layout[i] ? strdup(src->layout[i]) : NULL;
+        }
+    }
+    dst->icon_overrides = NULL;
+    dst->icon_override_count = 0;
+    if (src->icon_override_count > 0) {
+        dst->icon_overrides =
+            calloc((size_t)src->icon_override_count, sizeof(char *));
+        if (dst->icon_overrides) {
+            dst->icon_override_count = src->icon_override_count;
+            for (int i = 0; i < src->icon_override_count; i++)
+                dst->icon_overrides[i] =
+                    src->icon_overrides[i]
+                        ? strdup(src->icon_overrides[i])
+                        : NULL;
         }
     }
 }
@@ -433,6 +532,142 @@ char **config_get_launchers(const WaydockConfig *cfg, int *n) {
     return cfg->launchers;
 }
 
+/* ---- dock layout entry editing ---- */
+
+int config_layout_add(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->layout_count; i++)
+        if (strcmp(cfg->layout[i], entry) == 0) return 1;
+    append_str(&cfg->layout, &cfg->layout_count, entry);
+    return 0;
+}
+
+int config_layout_append(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    append_str(&cfg->layout, &cfg->layout_count, entry);
+    return 0;
+}
+
+void config_layout_remove_at(WaydockConfig *cfg, int idx) {
+    if (idx < 0 || idx >= cfg->layout_count) return;
+    free(cfg->layout[idx]);
+    memmove(&cfg->layout[idx], &cfg->layout[idx + 1],
+            (size_t)(cfg->layout_count - idx - 1) * sizeof(char *));
+    cfg->layout_count--;
+    if (cfg->layout_count == 0) {
+        free(cfg->layout);
+        cfg->layout = NULL;
+    }
+}
+
+int config_layout_remove(WaydockConfig *cfg, const char *entry) {
+    if (!entry || !*entry) return 1;
+    for (int i = 0; i < cfg->layout_count; i++) {
+        if (strcmp(cfg->layout[i], entry) == 0) {
+            config_layout_remove_at(cfg, i);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void config_layout_set(WaydockConfig *cfg, char **entries, int n) {
+    for (int i = 0; i < cfg->layout_count; i++) free(cfg->layout[i]);
+    free(cfg->layout);
+    cfg->layout = NULL;
+    cfg->layout_count = 0;
+    for (int i = 0; i < n; i++) {
+        if (!entries[i] || !*entries[i]) continue;
+        append_str(&cfg->layout, &cfg->layout_count, entries[i]);
+    }
+}
+
+/* ---- per-app icon overrides ---- */
+
+const char *config_icon_override(const WaydockConfig *cfg, const char *app) {
+    if (!cfg || !app || !*app) return NULL;
+    size_t al = strlen(app);
+    for (int i = 0; i < cfg->icon_override_count; i++) {
+        const char *e = cfg->icon_overrides[i];
+        if (!e) continue;
+        const char *bar = strchr(e, '|');
+        if (!bar) continue;
+        if ((size_t)(bar - e) == al && strncasecmp(e, app, al) == 0) {
+            const char *icon = bar + 1;
+            return *icon ? icon : NULL;
+        }
+    }
+    return NULL;
+}
+
+int config_icon_override_set(WaydockConfig *cfg, const char *app,
+                             const char *icon) {
+    if (!app || !*app || !icon || !*icon) return 1;
+    if (strchr(app, '|') || strchr(icon, '|')) return 1;
+    size_t len = strlen(app) + 1 + strlen(icon) + 1;
+    char *entry = malloc(len);
+    if (!entry) return 1;
+    snprintf(entry, len, "%s|%s", app, icon);
+
+    size_t al = strlen(app);
+    for (int i = 0; i < cfg->icon_override_count; i++) {
+        const char *e = cfg->icon_overrides[i];
+        if (!e) continue;
+        const char *bar = strchr(e, '|');
+        if (!bar) continue;
+        if ((size_t)(bar - e) == al && strncasecmp(e, app, al) == 0) {
+            /* Keep the original app-id spelling, replace only the icon. */
+            size_t app_len = (size_t)(bar - e);
+            size_t rlen = app_len + 1 + strlen(icon) + 1;
+            char *repl = malloc(rlen);
+            if (!repl) {
+                free(entry);
+                return 1;
+            }
+            memcpy(repl, e, app_len);
+            repl[app_len] = '|';
+            strcpy(repl + app_len + 1, icon);
+            free(entry);
+            free(cfg->icon_overrides[i]);
+            cfg->icon_overrides[i] = repl;
+            return 0;
+        }
+    }
+    cfg->icon_overrides = realloc(
+        cfg->icon_overrides,
+        (size_t)(cfg->icon_override_count + 1) * sizeof(char *));
+    if (!cfg->icon_overrides) {
+        free(entry);
+        return 1;
+    }
+    cfg->icon_overrides[cfg->icon_override_count++] = entry;
+    return 0;
+}
+
+int config_icon_override_remove(WaydockConfig *cfg, const char *app) {
+    if (!cfg || !app || !*app) return 1;
+    size_t al = strlen(app);
+    for (int i = 0; i < cfg->icon_override_count; i++) {
+        const char *e = cfg->icon_overrides[i];
+        if (!e) continue;
+        const char *bar = strchr(e, '|');
+        if (!bar) continue;
+        if ((size_t)(bar - e) == al && strncasecmp(e, app, al) == 0) {
+            free(cfg->icon_overrides[i]);
+            memmove(&cfg->icon_overrides[i], &cfg->icon_overrides[i + 1],
+                    (size_t)(cfg->icon_override_count - i - 1) *
+                        sizeof(char *));
+            cfg->icon_override_count--;
+            if (cfg->icon_override_count == 0) {
+                free(cfg->icon_overrides);
+                cfg->icon_overrides = NULL;
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* ---- persistence ---- */
 
 static const char *pos_str(WdPosition p) {
@@ -509,6 +744,8 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "[icons]\n");
     if (cfg->icon_theme) fprintf(f, "theme = %s\n", cfg->icon_theme);
     if (cfg->icon_pack) fprintf(f, "pack = %s\n", cfg->icon_pack);
+    for (int i = 0; i < cfg->icon_override_count; i++)
+        fprintf(f, "override = %s\n", cfg->icon_overrides[i]);
     fprintf(f, "style = %s\n", style_str(cfg->icon_style));
     fprintf(f, "theme-size = %d\n", cfg->icon_theme_size);
     fprintf(f, "\n");
@@ -521,18 +758,12 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "animations = %s\n", bool_str(cfg->animations));
     fprintf(f, "\n");
 
-    if (cfg->pinned_count > 0) {
-        fprintf(f, "[pinned]\n");
-        for (int i = 0; i < cfg->pinned_count; i++)
-            fprintf(f, "app = %s\n", cfg->pinned[i]);
-        fprintf(f, "\n");
-    }
     if (cfg->has_background && cfg->background_image)
         fprintf(f, "[background]\nimage = %s\n", cfg->background_image);
-    if (cfg->launcher_count > 0) {
-        fprintf(f, "\n[launchers]\n");
-        for (int i = 0; i < cfg->launcher_count; i++)
-            fprintf(f, "entry = %s\n", cfg->launchers[i]);
+    if (cfg->layout_count > 0) {
+        fprintf(f, "\n[layout]\n");
+        for (int i = 0; i < cfg->layout_count; i++)
+            fprintf(f, "entry = %s\n", cfg->layout[i]);
     }
 
     return fclose(f) == 0 ? 0 : -1;

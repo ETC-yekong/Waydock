@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "config.h"
@@ -193,18 +194,33 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
     (void)userdata;
     WdDockItem *it = cookie;
 
-    /* Locate the dock owning this item (the menu cookie is the item). */
+    /* The menu cookie is either an item pointer (item context menu) or a
+     * Dock pointer (right-click on the dock background). */
     Dock *d = NULL;
-    for (int i = 0; i < g_dock_count && !d; i++) {
-        for (int j = 0; j < g_docks[i].item_count; j++) {
-            if (&g_docks[i].items[j] == it) { d = &g_docks[i]; break; }
+    if (cookie) {
+        for (int i = 0; i < g_dock_count; i++) {
+            if (cookie == &g_docks[i]) {
+                d = &g_docks[i];
+                it = NULL;
+                break;
+            }
+        }
+        if (!d) {
+            for (int i = 0; i < g_dock_count && !d; i++) {
+                for (int j = 0; j < g_docks[i].item_count; j++) {
+                    if (&g_docks[i].items[j] == it) {
+                        d = &g_docks[i];
+                        break;
+                    }
+                }
+            }
         }
     }
     if (!d || !g_cfg) return;
 
-    const char *entry = it->pin_entry ? it->pin_entry : it->match_id;
     switch (act) {
     case WD_CTX_LAUNCH:
+        if (!it) break;
         if (it->launch_cmd && *it->launch_cmd) {
             app_launch_command(it->launch_cmd);
             dock_animate_launch(d, it);
@@ -214,25 +230,22 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         break;
     case WD_CTX_CLOSE_ALL:
-        if (it->match_id)
+        if (it && it->match_id)
             toplevel_close_by_app_id(d->toplevels, it->match_id);
         break;
     case WD_CTX_PIN: {
+        if (!it) break;
         /* Prefer the resolved desktop id (reliable when re-parsed later),
          * falling back to the raw match id. */
-        const char *pin_id = entry;
-        if (!it->pin_entry && it->app && it->app->id && *it->app->id)
+        const char *pin_id = NULL;
+        if (it->app && it->app->id && *it->app->id)
             pin_id = it->app->id;
+        else if (it->match_id)
+            pin_id = it->match_id;
         if (pin_id) {
-            bool changed = (config_pin(g_cfg, pin_id) == 0);
-            /* Pinned apps must actually show on the dock, so enable the
-             * "show pinned apps" behavior together with pinning. This also
-             * covers re-pinning an entry that was already saved earlier. */
-            if (!g_cfg->show_pinned) {
-                g_cfg->show_pinned = true;
-                changed = true;
-            }
-            if (changed) {
+            char spec[512];
+            snprintf(spec, sizeof(spec), "app|%s", pin_id);
+            if (config_layout_add(g_cfg, spec) == 0) {
                 cfg_persist(g_cfg);
                 for (int i = 0; i < g_dock_count; i++) {
                     dock_rebuild_items(&g_docks[i]);
@@ -243,15 +256,22 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         break;
     }
-    case WD_CTX_UNPIN:
-        if (entry && config_unpin(g_cfg, entry) == 0) {
+    case WD_CTX_UNPIN: {
+        if (!it) break;
+        const char *pin_id = it->pin_entry ? it->pin_entry : it->match_id;
+        if (pin_id) {
+            char spec[512];
+            snprintf(spec, sizeof(spec), "app|%s", pin_id);
+            if (config_layout_remove(g_cfg, spec) == 0) {
             cfg_persist(g_cfg);
             for (int i = 0; i < g_dock_count; i++) {
                 dock_rebuild_items(&g_docks[i]);
                 g_docks[i].dirty = true;
             }
+            }
         }
         break;
+    }
     case WD_CTX_SETTINGS:
         /* Open the settings dialog on the dock's monitor. */
         if (g_settings) {
@@ -386,7 +406,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         return;
     }
 
-    if (state != WL_POINTER_BUTTON_STATE_PRESSED) return;
+    if (state != WL_POINTER_BUTTON_STATE_PRESSED) {
+        /* Left-button release: finish a dock item drag or activate the
+         * pressed item. */
+        if (g_dock && g_pointer_target == 1)
+            dock_handle_release(g_dock, g_dock->wl->pointer_x,
+                                g_dock->wl->pointer_y);
+        return;
+    }
 
     if (g_menu && menu_is_visible(g_menu)) {
         if (g_pointer_target == 2) {
@@ -626,6 +653,39 @@ int main(int argc, char **argv) {
             wl_display_read_events(wl.display);
         }
         wl_display_dispatch_pending(wl.display);
+
+        /* A dock icon drag finished: persist the new layout and rebuild. */
+        for (int i = 0; i < g_dock_count; i++) {
+            if (!g_docks[i].layout_dirty) continue;
+            g_docks[i].layout_dirty = false;
+            cfg_persist(g_cfg);
+            for (int j = 0; j < g_dock_count; j++) {
+                dock_rebuild_items(&g_docks[j]);
+                g_docks[j].dirty = true;
+            }
+            if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
+            break;
+        }
+
+        /* Widget values (clock/CPU/mem/battery) change over time. */
+        {
+            static uint64_t last_widget_ms = 0;
+            struct timespec wts;
+            clock_gettime(CLOCK_MONOTONIC, &wts);
+            uint64_t wnow = (uint64_t)wts.tv_sec * 1000u +
+                            (uint64_t)wts.tv_nsec / 1000000u;
+            if (wnow - last_widget_ms >= 1000) {
+                last_widget_ms = wnow;
+                for (int i = 0; i < g_dock_count; i++) {
+                    for (int j = 0; j < g_docks[i].item_count; j++) {
+                        if (g_docks[i].items[j].source == WD_ITEM_WIDGET) {
+                            g_docks[i].dirty = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
 
         /* Advance animations and redraw docks that need it. */
         bool animating = false;

@@ -82,6 +82,19 @@ typedef struct {
     char **launchers;
     int launcher_count;
 
+    /* Canonical dock layout entries, in display order. Formats:
+     *   app|<desktop id or app id>
+     *   launcher|<name>|<icon>|<command>
+     *   widget|<clock|cpu|mem|battery>
+     *   divider
+     * Legacy [launchers]/[pinned] lists are migrated into this at load. */
+    char **layout;
+    int layout_count;
+
+    /* Per-app icon overrides: "app|<app id>|<icon path or name>". */
+    char **icon_overrides;
+    int icon_override_count;
+
     /* output */
     char *output;           /* output name, NULL = default output */
 
@@ -142,6 +155,31 @@ int config_launcher_remove(WaydockConfig *cfg, const char *entry);
 
 /* Get the launcher list contents. Returns NULL if none. Owned by cfg. */
 char **config_get_launchers(const WaydockConfig *cfg, int *n);
+
+/* ---- dock layout entry editing ---- */
+
+/* Append `entry` unless an identical entry already exists.
+ * Returns 0 if added, 1 if invalid or already present. */
+int config_layout_add(WaydockConfig *cfg, const char *entry);
+/* Append `entry` unconditionally (used for separators). Returns 0. */
+int config_layout_append(WaydockConfig *cfg, const char *entry);
+/* Remove the first entry equal to `entry`. Returns 0 if removed. */
+int config_layout_remove(WaydockConfig *cfg, const char *entry);
+/* Remove the entry at index idx. */
+void config_layout_remove_at(WaydockConfig *cfg, int idx);
+/* Replace the entire layout list with copies of `entries` (n items). */
+void config_layout_set(WaydockConfig *cfg, char **entries, int n);
+
+/* ---- per-app icon overrides ---- */
+
+/* Look up the override icon for `app`; returns pointer inside the stored
+ * entry (valid until the config is modified) or NULL. */
+const char *config_icon_override(const WaydockConfig *cfg, const char *app);
+/* Add or update the override for `app`. Returns 0 on success. */
+int config_icon_override_set(WaydockConfig *cfg, const char *app,
+                             const char *icon);
+/* Remove the override for `app`. Returns 0 if removed. */
+int config_icon_override_remove(WaydockConfig *cfg, const char *app);
 
 /* Write the whole configuration back to `path` (for the settings GUI and
  * pin/unpin persistence). Returns 0 on success. */

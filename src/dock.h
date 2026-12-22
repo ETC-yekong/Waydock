@@ -18,7 +18,17 @@ typedef enum {
     WD_ITEM_PINNED = 0,  /* a pinned launcher (may or may not be running) */
     WD_ITEM_RUNNING,     /* a running application (not necessarily pinned) */
     WD_ITEM_LAUNCHER,    /* custom launcher at the start of the dock */
+    WD_ITEM_WIDGET,      /* built-in dock component (clock/cpu/mem/battery) */
+    WD_ITEM_DIVIDER,     /* section separator between groups of items */
 } WdItemSource;
+
+/* Built-in dock widget kinds (layout entries "widget|<type>"). */
+typedef enum {
+    WD_WIDGET_CLOCK = 0,
+    WD_WIDGET_CPU,
+    WD_WIDGET_MEM,
+    WD_WIDGET_BATTERY,
+} WdWidgetKind;
 
 /* A single entry shown on the dock (pinned app or running window). */
 typedef struct {
@@ -27,6 +37,8 @@ typedef struct {
     char *pin_entry;       /* original pinned config string, or NULL if running */
     char *launch_cmd;      /* shell command (launcher items only) */
     char *launcher_name;   /* display name (launcher items only) */
+    char *layout_spec;     /* config layout entry that created this item */
+    int widget_kind;       /* WdWidgetKind (widget items only) */
     cairo_surface_t *icon; /* rendered icon surface */
     WdItemSource source;
     bool running;          /* has at least one matching toplevel */
@@ -70,9 +82,12 @@ typedef struct {
 
     bool dirty;             /* needs redraw */
 
-    /* Divider between launcher items and app items (when both exist). */
-    bool has_divider;
-    int divider_x, divider_y, divider_len;
+    /* Icon drag-reorder state. */
+    int press_index;        /* item pressed by left button, -1 = none */
+    int press_x, press_y;   /* press position (surface coords) */
+    int drag_index;         /* item being dragged, -1 = none */
+    bool item_dragging;     /* drag threshold passed */
+    bool layout_dirty;      /* layout changed by drag; main persists it */
 
     /* Visible dock strip inside the surface. The surface may include extra
      * transparent headroom (on the side facing the screen interior) so hover
@@ -111,6 +126,10 @@ void dock_handle_configure(Dock *dock, uint32_t serial, uint32_t width,
 
 /* Called on pointer button events. x/y are in surface coordinates. */
 void dock_handle_click(Dock *dock, int x, int y, uint32_t button);
+
+/* Called on left-button release: finishes a drag-reorder or activates the
+ * pressed item. */
+void dock_handle_release(Dock *dock, int x, int y);
 
 /* Called on pointer motion to update hover state. */
 void dock_handle_motion(Dock *dock, int x, int y);

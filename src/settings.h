@@ -14,10 +14,9 @@
  * applying restores the last applied config.
  *
  * The dialog is organised as a left sidebar with category tabs and a
- * right-hand page showing the controls of the selected category. The
- * "beauty" page holds visual effect / animation / icon pack controls, the
- * "launcher" page manages custom launcher items, and the "config" page hosts
- * an in-dialog file browser used to import/export a config file. */
+ * right-hand page showing the controls of the selected category. Pages:
+ * position / size / behavior / beauty / widgets (components + sections) /
+ * icons (per-app overrides) / launcher / config (file import/export). */
 
 #define WD_SETTINGS_BROWSE_ROWS 9
 #define WD_SETTINGS_BROWSE_MAX 96
@@ -25,6 +24,8 @@
 #define WD_SETTINGS_CMD_MAX 256
 #define WD_SETTINGS_PATH_MAX 1024
 #define WD_SETTINGS_LAUNCHER_ROWS 4
+#define WD_SETTINGS_ICON_ROWS 5
+#define WD_SETTINGS_WIDGET_ROWS 4
 
 /* Widget kinds -- one per control in the dialog. */
 typedef enum {
@@ -33,6 +34,8 @@ typedef enum {
     WD_SK_TAB_SIZE,
     WD_SK_TAB_BEHAVIOR,
     WD_SK_TAB_BEAUTY,
+    WD_SK_TAB_WIDGETS,
+    WD_SK_TAB_ICONS,
     WD_SK_TAB_LAUNCHER,
     WD_SK_TAB_CONFIG,
     /* position page */
@@ -49,7 +52,6 @@ typedef enum {
     WD_SK_SLIDER_ICON,
     WD_SK_SLIDER_PADDING,
     /* behavior page */
-    WD_SK_TOGGLE_PINNED,
     WD_SK_TOGGLE_RUNNING,
     WD_SK_TOGGLE_COUNT,
     WD_SK_TOGGLE_CLICK,
@@ -61,8 +63,26 @@ typedef enum {
     WD_SK_TOGGLE_ANIM,
     WD_SK_BTN_ICON_PACK,
     WD_SK_BTN_ICON_PACK_CLEAR,
+    /* widgets page (dock components + section dividers) */
+    WD_SK_BTN_W_CLOCK,
+    WD_SK_BTN_W_CPU,
+    WD_SK_BTN_W_MEM,
+    WD_SK_BTN_W_BAT,
+    WD_SK_BTN_DIV_ADD,
+    WD_SK_BTN_DIV_REM,
+    WD_SK_W_ROW_BASE,
+    WD_SK_W_DEL_BASE = WD_SK_W_ROW_BASE + WD_SETTINGS_WIDGET_ROWS,
+    /* icons page (per-app icon overrides) */
+    WD_SK_I_APP = WD_SK_W_DEL_BASE + WD_SETTINGS_WIDGET_ROWS,
+    WD_SK_I_ICON,
+    WD_SK_BTN_I_BROWSE,
+    WD_SK_BTN_I_APPLY,
+    WD_SK_BTN_I_PREV,
+    WD_SK_BTN_I_NEXT,
+    WD_SK_I_ROW_BASE,
+    WD_SK_I_DEL_BASE = WD_SK_I_ROW_BASE + WD_SETTINGS_ICON_ROWS,
     /* launcher page */
-    WD_SK_L_NAME,
+    WD_SK_L_NAME = WD_SK_I_DEL_BASE + WD_SETTINGS_ICON_ROWS,
     WD_SK_L_ICON,
     WD_SK_L_CMD,
     WD_SK_BTN_L_DETECT,
@@ -72,13 +92,13 @@ typedef enum {
     WD_SK_L_ROW_BASE,
     WD_SK_L_DEL_BASE = WD_SK_L_ROW_BASE + WD_SETTINGS_LAUNCHER_ROWS,
     /* config page */
-    WD_SK_BTN_OPEN_CONFIG,
+    WD_SK_BTN_OPEN_CONFIG = WD_SK_L_DEL_BASE + WD_SETTINGS_LAUNCHER_ROWS,
     WD_SK_BTN_IMPORT,
     WD_SK_BTN_EXPORT,
     /* footer buttons */
     WD_SK_BTN_APPLY,
     WD_SK_BTN_CLOSE,
-    /* file browser (import / export / icon pack) */
+    /* file browser (import / export / icon pack / icon file) */
     WD_SK_BTN_BROWSE_UP,
     WD_SK_BTN_BROWSE_PREV,
     WD_SK_BTN_BROWSE_NEXT,
@@ -105,6 +125,7 @@ typedef enum {
     WD_BROWSE_IMPORT,
     WD_BROWSE_EXPORT,
     WD_BROWSE_ICON_PACK,
+    WD_BROWSE_ICON_FILE,
 } WdBrowseMode;
 
 typedef struct WdSettings {
@@ -179,7 +200,7 @@ typedef struct WdSettings {
      * being shown on the docks but nothing has been saved yet. */
     bool dirty;
 
-    /* In-dialog file browser state (import / export / icon pack). */
+    /* In-dialog file browser state (import / export / icon pack / icon). */
     WdBrowseMode browse_mode;
     char browse_dir[WD_SETTINGS_PATH_MAX];
     WdSettingsBrowseEntry browse_entries[WD_SETTINGS_BROWSE_MAX];
@@ -197,6 +218,13 @@ typedef struct WdSettings {
     char l_cmd[WD_SETTINGS_CMD_MAX];
     int l_cursor;
     int launcher_page;
+
+    /* Icons page form state (field: 0 = none, 1 = app id, 2 = icon). */
+    int icon_edit_field;
+    char i_app[WD_SETTINGS_NAME_MAX];
+    char i_icon[WD_SETTINGS_CMD_MAX];
+    int i_cursor;
+    int icon_page;
 
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);

@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dock.h"
 
+#include <glob.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,8 +15,11 @@
 
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "menu.h"
+#include "text.h"
 
 #include <linux/input-event-codes.h>
+
+#define DOCK_DIVIDER_W 12
 
 /* ---------------- shm buffer helpers ---------------- */
 
@@ -106,6 +110,7 @@ static void dock_free_item(WdDockItem *it) {
     free(it->pin_entry);
     free(it->launch_cmd);
     free(it->launcher_name);
+    free(it->layout_spec);
 }
 
 static void dock_clear_items(Dock *dock) {
@@ -145,10 +150,38 @@ static WdApp *dock_parse_pinned(const char *entry) {
     return app;
 }
 
+/* Load an icon from a file path or an icon name (icon pack / theme). */
+static cairo_surface_t *dock_load_icon_spec(Dock *dock, const char *spec) {
+    if (!spec || !*spec) return NULL;
+    int scale = dock_scale(dock);
+    int sz = dock->cfg->icon_size * scale;
+    if (strchr(spec, '/') || g_str_has_suffix(spec, ".png") ||
+        g_str_has_suffix(spec, ".svg") || g_str_has_suffix(spec, ".xpm")) {
+        cairo_surface_t *s = icon_load_path(spec, sz);
+        if (s) return s;
+    }
+    return icon_load_or_fallback(&dock->theme, dock->cfg, spec, sz);
+}
+
+/* Per-app custom icon override (settings "图标" page). */
+static cairo_surface_t *dock_load_override_icon(Dock *dock, const char *key) {
+    const char *ov = config_icon_override(dock->cfg, key);
+    if (!ov) return NULL;
+    return dock_load_icon_spec(dock, ov);
+}
+
 /* Load the icon for an app at the configured size. The icon is rendered at
  * `icon_size * scale` so it stays crisp on HiDPI displays; the surface is
  * drawn scaled down to the logical size later. */
 static cairo_surface_t *dock_load_icon(Dock *dock, const WdApp *app) {
+    if (app && app->id) {
+        cairo_surface_t *ov = dock_load_override_icon(dock, app->id);
+        if (ov) return ov;
+    }
+    if (app && app->wm_class) {
+        cairo_surface_t *ov = dock_load_override_icon(dock, app->wm_class);
+        if (ov) return ov;
+    }
     int scale = dock_scale(dock);
     return icon_load_or_fallback(&dock->theme, dock->cfg, app_icon_name(app),
                                  dock->cfg->icon_size * scale);
@@ -159,6 +192,8 @@ static cairo_surface_t *dock_load_icon(Dock *dock, const WdApp *app) {
  * theme name even when the .desktop file is missing or differently named, so
  * try the app_id itself as an icon name before giving up. */
 static cairo_surface_t *dock_load_icon_by_app_id(Dock *dock, const char *app_id) {
+    cairo_surface_t *ov = dock_load_override_icon(dock, app_id);
+    if (ov) return ov;
     int scale = dock_scale(dock);
     return icon_load_or_fallback(&dock->theme, dock->cfg, app_id,
                                  dock->cfg->icon_size * scale);
@@ -201,15 +236,7 @@ static void dock_split_launcher(const char *entry, char *name, size_t name_sz,
 static cairo_surface_t *dock_load_launcher_icon(Dock *dock,
                                                 const char *icon_name) {
     if (!icon_name || !*icon_name) return NULL;
-    int scale = dock_scale(dock);
-    int sz = dock->cfg->icon_size * scale;
-    if (strchr(icon_name, '/') || g_str_has_suffix(icon_name, ".png") ||
-        g_str_has_suffix(icon_name, ".svg") ||
-        g_str_has_suffix(icon_name, ".xpm")) {
-        cairo_surface_t *s = icon_load_path(icon_name, sz);
-        if (s) return s;
-    }
-    return icon_load_or_fallback(&dock->theme, dock->cfg, icon_name, sz);
+    return dock_load_icon_spec(dock, icon_name);
 }
 
 int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
@@ -244,60 +271,93 @@ static void dock_add_running_item(Dock *dock, const char *app_id) {
     }
 }
 
-/* Rebuild the item list from launcher + pinned config + current running
- * windows. The order is: launcher entries first (in config order), then
- * pinned apps, then running apps that are not already listed. */
+/* Allocate and zero a new item at the end of the dock's item list. */
+static WdDockItem *dock_new_item(Dock *dock) {
+    dock->items = realloc(
+        dock->items, (size_t)(dock->item_count + 1) * sizeof(WdDockItem));
+    WdDockItem *it = &dock->items[dock->item_count++];
+    memset(it, 0, sizeof(*it));
+    return it;
+}
+
+static int widget_kind_from_name(const char *name) {
+    if (!name) return -1;
+    if (!strcmp(name, "clock")) return WD_WIDGET_CLOCK;
+    if (!strcmp(name, "cpu")) return WD_WIDGET_CPU;
+    if (!strcmp(name, "mem")) return WD_WIDGET_MEM;
+    if (!strcmp(name, "battery")) return WD_WIDGET_BATTERY;
+    return -1;
+}
+
+/* Rebuild the item list from the unified layout entries + current running
+ * windows. Running apps not referenced by the layout are appended at the
+ * end (when show_running is enabled). */
 void dock_rebuild_items(Dock *dock) {
     WaydockConfig *cfg = dock->cfg;
     dock_clear_items(dock);
+    dock->press_index = -1;
+    dock->drag_index = -1;
+    dock->item_dragging = false;
 
-    /* 0. Custom launcher ("program dock") entries at the start. */
-    for (int i = 0; i < cfg->launcher_count; i++) {
-        char name[128], icon[256], cmd[512];
-        dock_split_launcher(cfg->launchers[i], name, sizeof(name),
-                            icon, sizeof(icon), cmd, sizeof(cmd));
-        if (!cmd[0]) continue;
-        if (!name[0] || !icon[0]) {
-            char dn[128] = "", di[256] = "";
-            if (app_detect_command(cmd, dn, sizeof(dn), di, sizeof(di))) {
-                if (!name[0]) g_strlcpy(name, dn, sizeof(name));
-                if (!icon[0]) g_strlcpy(icon, di, sizeof(icon));
-            }
-        }
-        if (!name[0]) g_strlcpy(name, cmd, sizeof(name));
-        dock->items = realloc(dock->items,
-                              (dock->item_count + 1) * sizeof(WdDockItem));
-        WdDockItem *it = &dock->items[dock->item_count++];
-        memset(it, 0, sizeof(*it));
-        it->source = WD_ITEM_LAUNCHER;
-        it->launch_cmd = strdup(cmd);
-        it->launcher_name = strdup(name);
-        it->icon = dock_load_launcher_icon(dock, icon);
-    }
+    for (int i = 0; i < cfg->layout_count; i++) {
+        const char *spec = cfg->layout[i];
+        if (!spec || !*spec) continue;
 
-    /* 1. Pinned apps (only if show_pinned). */
-    if (cfg->show_pinned) {
-        for (int i = 0; i < cfg->pinned_count; i++) {
-            WdApp *app = dock_parse_pinned(cfg->pinned[i]);
-            dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
-            WdDockItem *it = &dock->items[dock->item_count++];
-            memset(it, 0, sizeof(*it));
+        if (!strncmp(spec, "app|", 4)) {
+            const char *id = spec + 4;
+            if (!*id) continue;
+            WdApp *app = dock_parse_pinned(id);
+            WdDockItem *it = dock_new_item(dock);
             it->app = app;
-            /* Even when no .desktop file resolves, keep the pinned item
-             * visible (matching running windows by its raw id / icon name). */
-            const char *mid = item_match_id(it);
-            it->match_id = strdup(mid ? mid : cfg->pinned[i]);
-            it->pin_entry = strdup(cfg->pinned[i]);
+            const char *mid = NULL;
+            if (app)
+                mid = (app->wm_class && *app->wm_class) ? app->wm_class
+                                                        : app->id;
+            it->match_id = strdup((mid && *mid) ? mid : id);
+            it->pin_entry = strdup(id);
+            it->layout_spec = strdup(spec);
             it->source = WD_ITEM_PINNED;
             if (app)
                 it->icon = dock_load_icon(dock, app);
             else
-                it->icon = dock_load_icon_by_app_id(dock, cfg->pinned[i]);
+                it->icon = dock_load_icon_by_app_id(dock, id);
+        } else if (!strncmp(spec, "launcher|", 9)) {
+            const char *raw = spec + 9;
+            if (!*raw) continue;
+            char name[128], icon[256], cmd[512];
+            dock_split_launcher(raw, name, sizeof(name), icon, sizeof(icon),
+                                cmd, sizeof(cmd));
+            if (!cmd[0]) continue;
+            if (!name[0] || !icon[0]) {
+                char dn[128] = "", di[256] = "";
+                if (app_detect_command(cmd, dn, sizeof(dn), di, sizeof(di))) {
+                    if (!name[0]) g_strlcpy(name, dn, sizeof(name));
+                    if (!icon[0]) g_strlcpy(icon, di, sizeof(icon));
+                }
+            }
+            if (!name[0]) g_strlcpy(name, cmd, sizeof(name));
+            WdDockItem *it = dock_new_item(dock);
+            it->source = WD_ITEM_LAUNCHER;
+            it->launch_cmd = strdup(cmd);
+            it->launcher_name = strdup(name);
+            it->layout_spec = strdup(spec);
+            it->icon = dock_load_launcher_icon(dock, icon);
+        } else if (!strncmp(spec, "widget|", 7)) {
+            int wk = widget_kind_from_name(spec + 7);
+            if (wk < 0) continue;
+            WdDockItem *it = dock_new_item(dock);
+            it->source = WD_ITEM_WIDGET;
+            it->widget_kind = wk;
+            it->layout_spec = strdup(spec);
+        } else if (!strcmp(spec, "divider")) {
+            WdDockItem *it = dock_new_item(dock);
+            it->source = WD_ITEM_DIVIDER;
+            it->layout_spec = strdup(spec);
         }
     }
 
-    /* 2. Running apps not already listed. */
-    if (cfg->show_running) {
+    /* Running apps not present in the layout (appended at the end). */
+    if (cfg->show_running && dock->toplevels) {
         WdToplevelState *ts = dock->toplevels;
         for (WdToplevel *t = ts->list; t; t = t->next) {
             if (t->closed || !t->app_id) continue;
@@ -306,11 +366,19 @@ void dock_rebuild_items(Dock *dock) {
         }
     }
 
-    /* 3. Refresh running flags and window counts for every item. */
+    /* Refresh running flags and window counts for app items. */
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
+        if (it->source == WD_ITEM_WIDGET || it->source == WD_ITEM_DIVIDER ||
+            it->source == WD_ITEM_LAUNCHER) {
+            it->window_count = 0;
+            it->running = false;
+            continue;
+        }
         const char *appid = item_match_id(it);
-        it->window_count = appid ? toplevel_count_matching(dock->toplevels, appid) : 0;
+        it->window_count = (appid && dock->toplevels)
+                               ? toplevel_count_matching(dock->toplevels, appid)
+                               : 0;
         it->running = it->window_count > 0;
     }
 
@@ -440,7 +508,6 @@ void dock_reload(Dock *dock, WaydockConfig *new_cfg) {
 void dock_layout(Dock *dock) {
     WaydockConfig *cfg = dock->cfg;
     bool horiz = (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP);
-    dock->has_divider = false;
 
     /* Transparent headroom (towards the screen interior) for the hover
      * magnification and launch bounce. */
@@ -454,8 +521,8 @@ void dock_layout(Dock *dock) {
         int s = cfg->padding * 2 + cfg->border_width * 2;
         dock->strip_x = sx;
         dock->strip_y = sy;
-        dock->strip_w = horiz ? s : s;
-        dock->strip_h = horiz ? s : s;
+        dock->strip_w = s;
+        dock->strip_h = s;
         dock->width = dock->strip_w + (horiz ? 0 : anim_pad);
         dock->height = dock->strip_h + (horiz ? anim_pad : 0);
         return;
@@ -464,16 +531,22 @@ void dock_layout(Dock *dock) {
     int spacing = cfg->icon_spacing;
     int pad = cfg->padding;
 
-    /* Launcher items are always placed first; separate them from the app
-     * icons with a divider when both groups exist. */
-    int launcher_n = 0;
-    for (int i = 0; i < n && dock->items[i].source == WD_ITEM_LAUNCHER; i++)
-        launcher_n++;
-    bool has_sep = (launcher_n > 0 && launcher_n < n);
-    int sep = has_sep ? 16 : 0;
+    /* Item sizes: dividers are narrow separators; everything else is square. */
+    for (int i = 0; i < n; i++) {
+        WdDockItem *it = &dock->items[i];
+        if (it->source == WD_ITEM_DIVIDER) {
+            it->w = horiz ? DOCK_DIVIDER_W : icon;
+            it->h = horiz ? icon : DOCK_DIVIDER_W;
+        } else {
+            it->w = icon;
+            it->h = icon;
+        }
+    }
 
     /* total content length */
-    int content = n * icon + (n - 1) * spacing + sep;
+    int content = (n - 1) * spacing;
+    for (int i = 0; i < n; i++)
+        content += horiz ? dock->items[i].w : dock->items[i].h;
     int len = content + pad * 2 + cfg->border_width * 2;
     int thick = icon + pad * 2 + cfg->border_width * 2;
 
@@ -493,43 +566,26 @@ void dock_layout(Dock *dock) {
     int start = pad + cfg->border_width;
     if (cfg->width > 0) {
         int inner = cfg->width - pad * 2 - cfg->border_width * 2;
-        int total = content;
-        if (total < inner) {
+        if (content < inner) {
             /* align within fixed width */
             if (cfg->alignment == WD_ALIGN_END)
-                start = pad + cfg->border_width + (inner - total);
+                start = pad + cfg->border_width + (inner - content);
             else if (cfg->alignment == WD_ALIGN_CENTER)
-                start = pad + cfg->border_width + (inner - total) / 2;
+                start = pad + cfg->border_width + (inner - content) / 2;
         }
     }
 
     int pos = start;
-    int line_len = icon * 7 / 10;
-    if (line_len < 12) line_len = 12;
     for (int i = 0; i < n; i++) {
         WdDockItem *it = &dock->items[i];
-        if (has_sep && i == launcher_n) {
-            dock->has_divider = true;
-            if (horiz) {
-                dock->divider_x = sx + pos + sep / 2;
-                dock->divider_y = sy + strip_h / 2;
-            } else {
-                dock->divider_x = sx + strip_w / 2;
-                dock->divider_y = sy + pos + sep / 2;
-            }
-            dock->divider_len = line_len;
-            pos += sep;
-        }
         if (horiz) {
             it->x = sx + pos;
-            it->y = sy + pad + cfg->border_width;
+            it->y = sy + pad + cfg->border_width + (icon - it->h) / 2;
         } else {
-            it->x = sx + pad + cfg->border_width;
+            it->x = sx + pad + cfg->border_width + (icon - it->w) / 2;
             it->y = sy + pos;
         }
-        it->w = icon;
-        it->h = icon;
-        pos += icon + spacing;
+        pos += (horiz ? it->w : it->h) + spacing;
     }
 }
 
@@ -733,6 +789,141 @@ static void dock_bounce_offset(const Dock *dock, const WdDockItem *it,
     }
 }
 
+/* ---------------- built-in dock widgets ---------------- */
+
+static int widget_cpu_percent(void) {
+    static long prev_total = -1, prev_idle = -1;
+    FILE *f = fopen("/proc/stat", "r");
+    if (!f) return -1;
+    char line[512];
+    int pct = -1;
+    if (fgets(line, sizeof(line), f)) {
+        long long user = 0, nice = 0, sys = 0, idle = 0, iowait = 0, irq = 0,
+                   softirq = 0, steal = 0;
+        if (sscanf(line, "cpu %lld %lld %lld %lld %lld %lld %lld %lld",
+                   &user, &nice, &sys, &idle, &iowait, &irq, &softirq,
+                   &steal) >= 4) {
+            long total =
+                (long)(user + nice + sys + idle + iowait + irq + softirq +
+                       steal);
+            long idl = (long)(idle + iowait);
+            if (prev_total >= 0 && total > prev_total) {
+                long dt = total - prev_total;
+                long di = idl - prev_idle;
+                if (di < 0) di = 0;
+                if (di > dt) di = dt;
+                pct = (int)(100 * (dt - di) / dt);
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+            } else {
+                pct = 0;
+            }
+            prev_total = total;
+            prev_idle = idl;
+        }
+    }
+    fclose(f);
+    return pct;
+}
+
+static int widget_mem_percent(void) {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return -1;
+    char line[256];
+    long total = 0, avail = 0, freev = 0, buffers = 0, cached = 0;
+    while (fgets(line, sizeof(line), f)) {
+        sscanf(line, "MemTotal: %ld kB", &total);
+        sscanf(line, "MemAvailable: %ld kB", &avail);
+        sscanf(line, "MemFree: %ld kB", &freev);
+        sscanf(line, "Buffers: %ld kB", &buffers);
+        sscanf(line, "Cached: %ld kB", &cached);
+    }
+    fclose(f);
+    if (total <= 0) return -1;
+    if (avail <= 0) avail = freev + buffers + cached;
+    int used = (int)((total - avail) * 100 / total);
+    if (used < 0) used = 0;
+    if (used > 100) used = 100;
+    return used;
+}
+
+static int widget_battery_percent(void) {
+    glob_t g;
+    memset(&g, 0, sizeof(g));
+    int pct = -1;
+    if (glob("/sys/class/power_supply/BAT*/capacity", 0, NULL, &g) == 0) {
+        for (size_t i = 0; i < g.gl_pathc && pct < 0; i++) {
+            FILE *f = fopen(g.gl_pathv[i], "r");
+            if (!f) continue;
+            int v = -1;
+            if (fscanf(f, "%d", &v) == 1 && v >= 0 && v <= 100) pct = v;
+            fclose(f);
+        }
+    }
+    globfree(&g);
+    return pct;
+}
+
+static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
+    double x = it->x, y = it->y, w = it->w, h = it->h;
+    double r = 9, xx = x + 2, yy = y + 2, ww = w - 4, hh = h - 4;
+    cairo_save(cr);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, xx + ww - r, yy + r, r, -M_PI_2, 0);
+    cairo_arc(cr, xx + ww - r, yy + hh - r, r, 0, M_PI_2);
+    cairo_arc(cr, xx + r, yy + hh - r, r, M_PI_2, M_PI);
+    cairo_arc(cr, xx + r, yy + r, r, M_PI, 3 * M_PI_2);
+    cairo_close_path(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+
+    char top[64] = "", bottom[64] = "";
+    int value = -1;
+    switch (it->widget_kind) {
+    case WD_WIDGET_CLOCK: {
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        strftime(top, sizeof(top), "%m/%d", &tmv);
+        strftime(bottom, sizeof(bottom), "%H:%M", &tmv);
+        break;
+    }
+    case WD_WIDGET_CPU:
+        value = widget_cpu_percent();
+        snprintf(top, sizeof(top), "%s", "CPU");
+        break;
+    case WD_WIDGET_MEM:
+        value = widget_mem_percent();
+        snprintf(top, sizeof(top), "%s", "MEM");
+        break;
+    case WD_WIDGET_BATTERY:
+        value = widget_battery_percent();
+        snprintf(top, sizeof(top), "%s", "BAT");
+        break;
+    default:
+        break;
+    }
+    if (it->widget_kind != WD_WIDGET_CLOCK) {
+        if (value >= 0)
+            snprintf(bottom, sizeof(bottom), "%d%%", value);
+        else
+            snprintf(bottom, sizeof(bottom), "%s", "--");
+    }
+    double cx = x + w / 2.0;
+    cairo_set_source_rgba(cr, 0.78, 0.84, 0.95, 0.85);
+    text_set_font(cr, 9.0, 0);
+    double tw = text_width(9.0, top);
+    text_draw(cr, cx - tw / 2.0, y + h * 0.36, top);
+    cairo_set_source_rgba(cr, 0.96, 0.97, 1.0, 1.0);
+    text_set_font(cr, 12.5, 1);
+    tw = text_width(12.5, bottom);
+    text_draw(cr, cx - tw / 2.0, y + h * 0.76, bottom);
+    cairo_restore(cr);
+}
+
 static void dock_paint(Dock *dock, cairo_t *cr) {
     WaydockConfig *cfg = dock->cfg;
 
@@ -750,36 +941,30 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
     dock_paint_background(dock, cr, dock->strip_w, dock->strip_h);
     cairo_restore(cr);
 
-    /* Vertical (or horizontal, for side docks) divider between launcher
-     * items and app icons. */
-    if (dock->has_divider) {
-        bool horiz = (cfg->position == WD_POS_BOTTOM ||
-                      cfg->position == WD_POS_TOP);
-        cairo_save(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.30);
-        cairo_set_line_width(cr, 1.5);
-        if (horiz) {
-            double x = dock->divider_x + 0.5;
-            double y0 = dock->divider_y - dock->divider_len / 2.0;
-            double y1 = dock->divider_y + dock->divider_len / 2.0;
-            cairo_move_to(cr, x, y0);
-            cairo_line_to(cr, x, y1);
-        } else {
-            double y = dock->divider_y + 0.5;
-            double x0 = dock->divider_x - dock->divider_len / 2.0;
-            double x1 = dock->divider_x + dock->divider_len / 2.0;
-            cairo_move_to(cr, x0, y);
-            cairo_line_to(cr, x1, y);
-        }
-        cairo_stroke(cr);
-        cairo_restore(cr);
-    }
-
     /* icons */
     int scale = dock_scale(dock);
     uint64_t now = dock_now_ms();
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
+
+        if (it->source == WD_ITEM_DIVIDER) {
+            bool horiz = (cfg->position == WD_POS_BOTTOM ||
+                          cfg->position == WD_POS_TOP);
+            double cx = it->x + it->w / 2.0, cy = it->y + it->h / 2.0;
+            cairo_save(cr);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.30);
+            cairo_set_line_width(cr, 1.5);
+            if (horiz) {
+                cairo_move_to(cr, cx + 0.5, cy - it->h * 0.35);
+                cairo_line_to(cr, cx + 0.5, cy + it->h * 0.35);
+            } else {
+                cairo_move_to(cr, cx - it->w * 0.35, cy + 0.5);
+                cairo_line_to(cr, cx + it->w * 0.35, cy + 0.5);
+            }
+            cairo_stroke(cr);
+            cairo_restore(cr);
+            continue;
+        }
 
         bool hovered = (i == dock->hover_index) && dock->has_pointer;
         double as = (cfg->animations && it->anim_scale > 0.001)
@@ -805,7 +990,9 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
             cairo_restore(cr);
         }
 
-        if (it->icon) {
+        if (it->source == WD_ITEM_WIDGET) {
+            dock_paint_widget(cr, it);
+        } else if (it->icon) {
             /* The icon surface is rendered at `icon_size * scale`, so scale it
              * down to the logical size for a crisp result. */
             cairo_save(cr);
@@ -1049,45 +1236,219 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n, it);
 }
 
-void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
+/* Absolute output position of a point given in dock-surface coordinates
+ * (along the dock's free axis). */
+static int dock_point_anchor(const Dock *dock, int sx, int sy) {
+    int ow = dock->output ? dock->output->logical_width
+                          : dock->wl->output_width_logical;
+    int oh = dock->output ? dock->output->logical_height
+                          : dock->wl->output_height_logical;
+    if (ow <= 0) ow = 1700;
+    if (oh <= 0) oh = 1000;
+    bool horiz = (dock->cfg->position == WD_POS_BOTTOM ||
+                  dock->cfg->position == WD_POS_TOP);
+    if (horiz) {
+        int left;
+        if (dock->cfg->alignment == WD_ALIGN_START)
+            left = dock->cfg->margin;
+        else if (dock->cfg->alignment == WD_ALIGN_END)
+            left = ow - dock->width - dock->cfg->margin;
+        else
+            left = (ow - dock->width) / 2;
+        return left + sx;
+    }
+    int top;
+    if (dock->cfg->alignment == WD_ALIGN_START)
+        top = dock->cfg->margin;
+    else if (dock->cfg->alignment == WD_ALIGN_END)
+        top = oh - dock->height - dock->cfg->margin;
+    else
+        top = (oh - dock->height) / 2;
+    return top + sy;
+}
+
+/* Right-click menu on the dock background (or on non-app items). The menu
+ * cookie is the Dock pointer so main.c can open settings for this output. */
+static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
+    if (!dock->menu) return;
+    WdCtxItem items[2] = {
+        {"设置", WD_CTX_SETTINGS, true},
+        {"退出 Waydock", WD_CTX_QUIT, true},
+    };
+    if (dock->menu->output != dock->output)
+        dock->menu->output = dock->output;
+    menu_show_context(dock->menu, dock_point_anchor(dock, sx, sy), 0, items, 2,
+                      dock);
+}
+
+/* Persist the current item order into cfg->layout. Running items that are
+ * not yet part of the layout become pinned layout entries at their new
+ * position. main.c persists the config and rebuilds every dock afterwards. */
+static void dock_commit_layout(Dock *dock) {
+    WaydockConfig *cfg = dock->cfg;
+    int cap = dock->item_count > 0 ? dock->item_count : 1;
+    char **entries = calloc((size_t)cap, sizeof(char *));
+    if (!entries) return;
+    int n = 0;
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
-        if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
-            if (button == BTN_RIGHT) {
-                dock_show_context_menu(dock, it);
-                return;
-            }
-            if (it->source == WD_ITEM_LAUNCHER) {
-                if (it->launch_cmd && *it->launch_cmd)
-                    app_launch_command(it->launch_cmd);
-                dock_animate_launch(dock, it);
-                return;
-            }
-            const char *appid = item_match_id(it);
-            if (dock->cfg->click_activate && it->running && appid) {
-                /* Multiple windows -> let the user pick via a popup menu. */
-                if (it->window_count > 1 && dock->menu) {
-                    /* Show the selector on this dock's monitor. */
-                    if (dock->menu->output != dock->output)
-                        dock->menu->output = dock->output;
-                    menu_show(dock->menu, appid,
-                              dock_icon_anchor(dock, it), 0);
-                } else {
-                    toplevel_activate_by_app_id(dock->toplevels, appid);
+        if (it->layout_spec && *it->layout_spec) {
+            entries[n++] = strdup(it->layout_spec);
+        } else if (it->source == WD_ITEM_RUNNING) {
+            const char *id = NULL;
+            if (it->app && it->app->id && *it->app->id)
+                id = it->app->id;
+            else if (it->match_id && *it->match_id)
+                id = it->match_id;
+            if (id) {
+                size_t len = strlen(id) + 6;
+                char *buf = malloc(len);
+                if (buf) {
+                    snprintf(buf, len, "app|%s", id);
+                    entries[n++] = buf;
                 }
-            } else if (it->app) {
-                app_launch(it->app);
             }
-            dock_animate_launch(dock, it);
-            return;
         }
+    }
+    config_layout_set(cfg, entries, n);
+    for (int i = 0; i < n; i++) free(entries[i]);
+    free(entries);
+    dock->layout_dirty = true;
+}
+
+/* Move the dragged item past neighbours as the pointer crosses them. */
+static void dock_reorder_drag(Dock *dock, int x, int y) {
+    if (dock->drag_index < 0 || dock->drag_index >= dock->item_count) return;
+    bool horiz = (dock->cfg->position == WD_POS_BOTTOM ||
+                  dock->cfg->position == WD_POS_TOP);
+    int axis = horiz ? x : y;
+    bool moved = false;
+    int di = dock->drag_index;
+    while (di > 0) {
+        WdDockItem *prev = &dock->items[di - 1];
+        int center = horiz ? prev->x + prev->w / 2 : prev->y + prev->h / 2;
+        if (axis >= center) break;
+        WdDockItem tmp = dock->items[di];
+        dock->items[di] = dock->items[di - 1];
+        dock->items[di - 1] = tmp;
+        di--;
+        moved = true;
+    }
+    while (di + 1 < dock->item_count) {
+        WdDockItem *next = &dock->items[di + 1];
+        int center = horiz ? next->x + next->w / 2 : next->y + next->h / 2;
+        if (axis <= center) break;
+        WdDockItem tmp = dock->items[di];
+        dock->items[di] = dock->items[di + 1];
+        dock->items[di + 1] = tmp;
+        di++;
+        moved = true;
+    }
+    if (moved) {
+        dock->drag_index = di;
+        dock_layout(dock);
+        dock->hover_index = -1;
+        dock->dirty = true;
     }
 }
 
+/* Normal left-click activation of an item (after release without dragging). */
+static void dock_activate_item(Dock *dock, WdDockItem *it) {
+    if (!it) return;
+    if (it->source == WD_ITEM_DIVIDER || it->source == WD_ITEM_WIDGET) return;
+    if (it->source == WD_ITEM_LAUNCHER) {
+        if (it->launch_cmd && *it->launch_cmd)
+            app_launch_command(it->launch_cmd);
+        dock_animate_launch(dock, it);
+        return;
+    }
+    const char *appid = item_match_id(it);
+    if (dock->cfg->click_activate && it->running && appid) {
+        if (it->window_count > 1 && dock->menu) {
+            if (dock->menu->output != dock->output)
+                dock->menu->output = dock->output;
+            menu_show(dock->menu, appid, dock_icon_anchor(dock, it), 0);
+        } else {
+            toplevel_activate_by_app_id(dock->toplevels, appid);
+        }
+    } else if (it->app) {
+        app_launch(it->app);
+    }
+    dock_animate_launch(dock, it);
+}
+
+void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
+    int hit = -1;
+    for (int i = 0; i < dock->item_count; i++) {
+        WdDockItem *it = &dock->items[i];
+        if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
+            hit = i;
+            break;
+        }
+    }
+    if (button == BTN_RIGHT) {
+        dock->press_index = -1;
+        dock->item_dragging = false;
+        if (hit >= 0) {
+            WdDockItem *it = &dock->items[hit];
+            if (it->source == WD_ITEM_WIDGET ||
+                it->source == WD_ITEM_DIVIDER)
+                dock_show_dock_menu(dock, x, y);
+            else
+                dock_show_context_menu(dock, it);
+        } else {
+            dock_show_dock_menu(dock, x, y);
+        }
+        return;
+    }
+    if (button != BTN_LEFT) return;
+    /* Left press: remember the candidate item; a release without motion
+     * activates it, motion past a small threshold starts drag-reordering. */
+    dock->press_index = hit;
+    dock->press_x = x;
+    dock->press_y = y;
+    dock->drag_index = -1;
+    dock->item_dragging = false;
+}
+
+void dock_handle_release(Dock *dock, int x, int y) {
+    (void)x;
+    (void)y;
+    int idx = dock->press_index;
+    dock->press_index = -1;
+    if (dock->item_dragging) {
+        dock->item_dragging = false;
+        dock->drag_index = -1;
+        dock->dirty = true;
+        dock_commit_layout(dock);
+        return;
+    }
+    if (idx >= 0 && idx < dock->item_count)
+        dock_activate_item(dock, &dock->items[idx]);
+}
+
 void dock_handle_motion(Dock *dock, int x, int y) {
+    if (dock->press_index >= 0) {
+        if (!dock->item_dragging) {
+            int dx = x - dock->press_x, dy = y - dock->press_y;
+            if (dx * dx + dy * dy >= 36) {
+                dock->item_dragging = true;
+                dock->drag_index = dock->press_index;
+                if (dock->drag_index >= dock->item_count)
+                    dock->drag_index = dock->item_count - 1;
+                dock->hover_index = -1;
+                dock->dirty = true;
+            }
+        }
+        if (dock->item_dragging) {
+            dock_reorder_drag(dock, x, y);
+            return;
+        }
+    }
     int hover = -1;
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
+        if (it->source == WD_ITEM_DIVIDER) continue;
         if (x >= it->x && x < it->x + it->w && y >= it->y && y < it->y + it->h) {
             hover = i;
             break;
@@ -1140,8 +1501,8 @@ bool dock_tick(Dock *dock) {
 
         /* Hover magnification: hovered icon grows, neighbours slightly. */
         double target = 1.0;
-        if (dock->cfg->animations && dock->has_pointer &&
-            dock->hover_index >= 0) {
+        if (dock->cfg->animations && it->source != WD_ITEM_DIVIDER &&
+            dock->has_pointer && dock->hover_index >= 0) {
             int d = i - dock->hover_index;
             if (d < 0) d = -d;
             if (d == 0)
