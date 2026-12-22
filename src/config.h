@@ -55,8 +55,6 @@ typedef struct {
 
     /* colors (0xRRGGBBAA) */
     uint32_t bg_color;
-    uint32_t border_color;
-    int border_width;
 
     /* behavior */
     bool show_pinned;       /* show pinned launchers even when not running */

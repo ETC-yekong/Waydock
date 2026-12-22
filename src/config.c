@@ -21,8 +21,6 @@ void config_set_defaults(WaydockConfig *cfg) {
     cfg->corner_radius = 12;
 
     cfg->bg_color = 0x1e1e2eCC;    /* dark, semi-transparent */
-    cfg->border_color = 0x89b4faFF;
-    cfg->border_width = 0;
 
     cfg->show_pinned = false;   /* default: only running apps */
     cfg->show_running = true;
@@ -172,8 +170,10 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
     }
     if (!strcmp(section, "style")) {
         if (!strcmp(key, "background-color")) return parse_color(value, &cfg->bg_color);
-        else if (!strcmp(key, "border-color")) return parse_color(value, &cfg->border_color);
-        else if (!strcmp(key, "border-width")) return parse_int(value, &cfg->border_width);
+        /* Border rendering was removed in 0.0.6; keep accepting the old keys
+         * so existing configuration files keep loading. */
+        else if (!strcmp(key, "border-color") ||
+                 !strcmp(key, "border-width")) return 0;
         else if (!strcmp(key, "corner-radius")) return parse_int(value, &cfg->corner_radius);
         else if (!strcmp(key, "effect")) {
             if (!strcmp(value, "none") || !strcmp(value, "solid")) cfg->effect = WD_EFFECT_NONE;
@@ -749,8 +749,6 @@ int config_save(const WaydockConfig *cfg, const char *path) {
 
     fprintf(f, "[style]\n");
     fprintf(f, "background-color = %08x\n", cfg->bg_color);
-    fprintf(f, "border-color = %08x\n", cfg->border_color);
-    fprintf(f, "border-width = %d\n", cfg->border_width);
     fprintf(f, "effect = %s\n", effect_str(cfg->effect));
     fprintf(f, "\n");
 

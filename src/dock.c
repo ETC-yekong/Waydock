@@ -528,7 +528,7 @@ void dock_layout(Dock *dock) {
 
     int n = dock->item_count;
     if (n == 0) {
-        int s = cfg->padding * 2 + cfg->border_width * 2;
+        int s = cfg->padding * 2;
         dock->strip_x = sx;
         dock->strip_y = sy;
         dock->strip_w = s;
@@ -557,8 +557,8 @@ void dock_layout(Dock *dock) {
     int content = (n - 1) * spacing;
     for (int i = 0; i < n; i++)
         content += horiz ? dock->items[i].w : dock->items[i].h;
-    int len = content + pad * 2 + cfg->border_width * 2;
-    int thick = icon + pad * 2 + cfg->border_width * 2;
+    int len = content + pad * 2;
+    int thick = icon + pad * 2;
 
     if (cfg->width > 0) len = cfg->width;
     if (cfg->thickness > 0) thick = cfg->thickness;
@@ -573,15 +573,15 @@ void dock_layout(Dock *dock) {
     dock->height = strip_h + (horiz ? anim_pad : 0);
 
     /* Position items. */
-    int start = pad + cfg->border_width;
+    int start = pad;
     if (cfg->width > 0) {
-        int inner = cfg->width - pad * 2 - cfg->border_width * 2;
+        int inner = cfg->width - pad * 2;
         if (content < inner) {
             /* align within fixed width */
             if (cfg->alignment == WD_ALIGN_END)
-                start = pad + cfg->border_width + (inner - content);
+                start = pad + (inner - content);
             else if (cfg->alignment == WD_ALIGN_CENTER)
-                start = pad + cfg->border_width + (inner - content) / 2;
+                start = pad + (inner - content) / 2;
         }
     }
 
@@ -590,9 +590,9 @@ void dock_layout(Dock *dock) {
         WdDockItem *it = &dock->items[i];
         if (horiz) {
             it->x = sx + pos;
-            it->y = sy + pad + cfg->border_width + (icon - it->h) / 2;
+            it->y = sy + pad + (icon - it->h) / 2;
         } else {
-            it->x = sx + pad + cfg->border_width + (icon - it->w) / 2;
+            it->x = sx + pad + (icon - it->w) / 2;
             it->y = sy + pos;
         }
         pos += (horiz ? it->w : it->h) + spacing;
@@ -740,16 +740,6 @@ static void dock_paint_background(Dock *dock, cairo_t *cr, int w, int h) {
             cairo_pattern_destroy(g);
             cairo_restore(cr);
 
-            /* Colored glass glow at the bottom (tinted by border color). */
-            double br = ((cfg->border_color >> 24) & 0xFF) / 255.0;
-            double bgc = ((cfg->border_color >> 16) & 0xFF) / 255.0;
-            double bbc = ((cfg->border_color >> 8) & 0xFF) / 255.0;
-            g = cairo_pattern_create_linear(0, h * 0.55, 0, h);
-            cairo_pattern_add_color_stop_rgba(g, 0.0, br, bgc, bbc, 0.0);
-            cairo_pattern_add_color_stop_rgba(g, 1.0, br, bgc, bbc, 0.24);
-            cairo_set_source(cr, g);
-            cairo_paint(cr);
-            cairo_pattern_destroy(g);
             dock_paint_noise(cr, 0.10);
 
             /* Specular rim stroke. */
@@ -770,16 +760,8 @@ static void dock_paint_background(Dock *dock, cairo_t *cr, int w, int h) {
         cairo_restore(cr); /* clip */
     }
 
-    if (cfg->border_width > 0) {
-        double br = ((cfg->border_color >> 24) & 0xFF) / 255.0;
-        double bg = ((cfg->border_color >> 16) & 0xFF) / 255.0;
-        double bb = ((cfg->border_color >> 8) & 0xFF) / 255.0;
-        double ba = (cfg->border_color & 0xFF) / 255.0;
-        dock_rounded_path(cr, (double)w, (double)h, r);
-        cairo_set_source_rgba(cr, br, bg, bb, ba);
-        cairo_set_line_width(cr, cfg->border_width);
-        cairo_stroke(cr);
-    }
+    /* No user border: the dock relies on its background effect and rounded
+     * corners only (the old blue outline was removed in 0.0.6). */
 }
 
 /* Launch-bounce offset for an item (direction: away from the screen edge). */
