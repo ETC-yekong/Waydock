@@ -272,6 +272,41 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         break;
     }
+    case WD_CTX_DIV_DELETE:
+        if (it && it->layout_index >= 0 && it->layout_spec &&
+            !strcmp(it->layout_spec, "divider")) {
+            config_layout_remove_at(g_cfg, it->layout_index);
+            cfg_persist(g_cfg);
+            for (int i = 0; i < g_dock_count; i++) {
+                dock_rebuild_items(&g_docks[i]);
+                g_docks[i].dirty = true;
+            }
+            if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
+        }
+        break;
+    case WD_CTX_DIV_ADD_BEFORE:
+    case WD_CTX_DIV_ADD_AFTER:
+        if (it && it->layout_index >= 0) {
+            int idx = it->layout_index +
+                      (act == WD_CTX_DIV_ADD_AFTER ? 1 : 0);
+            config_layout_insert_at(g_cfg, idx, "divider");
+            cfg_persist(g_cfg);
+            for (int i = 0; i < g_dock_count; i++) {
+                dock_rebuild_items(&g_docks[i]);
+                g_docks[i].dirty = true;
+            }
+            if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
+        }
+        break;
+    case WD_CTX_DIV_ADD_END:
+        config_layout_append(g_cfg, "divider");
+        cfg_persist(g_cfg);
+        for (int i = 0; i < g_dock_count; i++) {
+            dock_rebuild_items(&g_docks[i]);
+            g_docks[i].dirty = true;
+        }
+        if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
+        break;
     case WD_CTX_SETTINGS:
         /* Open the settings dialog on the dock's monitor. */
         if (g_settings) {

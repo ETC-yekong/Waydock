@@ -25,8 +25,12 @@ typedef enum {
 /* Built-in dock widget kinds (layout entries "widget|<type>"). */
 typedef enum {
     WD_WIDGET_CLOCK = 0,
+    WD_WIDGET_DATE,
     WD_WIDGET_CPU,
     WD_WIDGET_MEM,
+    WD_WIDGET_DISK,
+    WD_WIDGET_NET,
+    WD_WIDGET_UPTIME,
     WD_WIDGET_BATTERY,
 } WdWidgetKind;
 
@@ -38,6 +42,7 @@ typedef struct {
     char *launch_cmd;      /* shell command (launcher items only) */
     char *launcher_name;   /* display name (launcher items only) */
     char *layout_spec;     /* config layout entry that created this item */
+    int layout_index;      /* index into cfg->layout, -1 for dynamic running */
     int widget_kind;       /* WdWidgetKind (widget items only) */
     cairo_surface_t *icon; /* rendered icon surface */
     WdItemSource source;

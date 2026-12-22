@@ -1,6 +1,6 @@
 # Waydock
 
-**当前版本：0.0.5**
+**当前版本：0.0.5.1**
 
 Waydock 是一个**原生 Wayland 停靠栏（Dock）**，轻量、简洁、可自定义。
 
@@ -17,6 +17,9 @@ Waydock 是一个**原生 Wayland 停靠栏（Dock）**，轻量、简洁、可�
 - ✅ **图标主题**：遵循 freedesktop 图标主题规范，支持 symbolic / full 图标
 - ✅ **可自定义**：通过配置文件完全控制位置、尺寸、颜色、图标等
 - ✅ **导入图标**：支持自定义 PNG / SVG 图标路径
+- ✅ **自由排序 / 分区**：在 dock 上拖动图标或分隔线调整顺序与分区；右键分隔线/图标/空白处可直接增删分隔线
+- ✅ **Dock 小组件**：内置时钟、日期、CPU、内存、磁盘、网络速率、系统运行时间、电池共 8 个组件
+- ✅ **自定义应用图标**：可为指定应用设置自定义图标（图片路径或图标包内图标名）
 
 ## 依赖
 
@@ -58,19 +61,42 @@ waydock -c /path/to/waydock.conf   # 指定配置
 
 参考 [`config/waydock.conf`](config/waydock.conf) 了解全部选项。
 
-### 固定应用
+### Dock 布局、分区与组件
 
-`[pinned]` 段列出固定到 dock 的应用。值可以是：
-
-- `.desktop` 文件 id（不含 `.desktop` 后缀），如 `firefox`、`org.gnome.Nautilus`
-- 绝对路径，如 `/usr/share/applications/kitty.desktop`
+Dock 中显示的条目由 `[layout]` 段按顺序定义：
 
 ```ini
-[pinned]
-app = firefox
-app = org.gnome.Nautilus
-app = kitty
+[layout]
+entry = launcher|终端|utilities-terminal|kitty
+entry = widget|clock
+entry = widget|cpu
+entry = divider
+entry = app|firefox
+entry = app|org.gnome.Nautilus
+entry = widget|disk
+entry = widget|net
 ```
+
+条目格式：
+
+- `app|<desktop id>`：固定应用（旧版 `[pinned]` 会在加载时自动迁移到这里）
+- `launcher|<名称>|<图标>|<命令>`：自定义启动项（旧版 `[launchers]` 自动迁移）
+- `widget|<类型>`：内置组件，类型支持 `clock`（时钟）、`date`（日期）、`cpu`、`mem`（内存）、`disk`（磁盘）、`net`（网络速率）、`uptime`（运行时间）、`battery`（电池）
+- `divider`：分区之间的分隔线
+
+没有写入 `[layout]` 的运行中应用会动态追加到末尾。可在 dock 上直接拖动图标/分隔线调整顺序和分区；右键分隔线可删除它，右键图标可在左侧/右侧添加分隔线，右键 dock 空白处可在末尾添加分隔线。设置窗口的「组件」页也提供添加/删除入口。
+
+### 自定义应用图标
+
+在 `[icons]` 段用 `override` 为指定应用覆盖图标（值为图片路径或图标包内的图标名）：
+
+```ini
+[icons]
+override = kitty|/home/you/Pictures/kitty.svg
+override = firefox|my-firefox-icon
+```
+
+也可以在设置窗口的「图标」页填写应用 ID 并选择图片文件（PNG / SVG / XPM）。图标查找顺序：自定义覆盖 → 图标包 → 系统图标主题。
 
 ### 导入自定义图标
 

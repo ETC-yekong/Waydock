@@ -560,6 +560,19 @@ void config_layout_remove_at(WaydockConfig *cfg, int idx) {
     }
 }
 
+void config_layout_insert_at(WaydockConfig *cfg, int idx, const char *entry) {
+    if (!entry || !*entry) return;
+    if (idx < 0) idx = 0;
+    if (idx > cfg->layout_count) idx = cfg->layout_count;
+    cfg->layout = realloc(cfg->layout,
+                          (size_t)(cfg->layout_count + 1) * sizeof(char *));
+    if (!cfg->layout) return;
+    memmove(&cfg->layout[idx + 1], &cfg->layout[idx],
+            (size_t)(cfg->layout_count - idx) * sizeof(char *));
+    cfg->layout[idx] = strdup(entry);
+    cfg->layout_count++;
+}
+
 int config_layout_remove(WaydockConfig *cfg, const char *entry) {
     if (!entry || !*entry) return 1;
     for (int i = 0; i < cfg->layout_count; i++) {

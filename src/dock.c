@@ -10,6 +10,7 @@
 #include <glib.h>
 
 #include <sys/mman.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -261,6 +262,7 @@ static void dock_add_running_item(Dock *dock, const char *app_id) {
     dock->items = realloc(dock->items, (dock->item_count + 1) * sizeof(WdDockItem));
     WdDockItem *it = &dock->items[dock->item_count++];
     memset(it, 0, sizeof(*it));
+    it->layout_index = -1;
     it->app = app;
     it->match_id = strdup(app_id);
     it->source = WD_ITEM_RUNNING;
@@ -283,8 +285,12 @@ static WdDockItem *dock_new_item(Dock *dock) {
 static int widget_kind_from_name(const char *name) {
     if (!name) return -1;
     if (!strcmp(name, "clock")) return WD_WIDGET_CLOCK;
+    if (!strcmp(name, "date")) return WD_WIDGET_DATE;
     if (!strcmp(name, "cpu")) return WD_WIDGET_CPU;
     if (!strcmp(name, "mem")) return WD_WIDGET_MEM;
+    if (!strcmp(name, "disk")) return WD_WIDGET_DISK;
+    if (!strcmp(name, "net")) return WD_WIDGET_NET;
+    if (!strcmp(name, "uptime")) return WD_WIDGET_UPTIME;
     if (!strcmp(name, "battery")) return WD_WIDGET_BATTERY;
     return -1;
 }
@@ -308,6 +314,7 @@ void dock_rebuild_items(Dock *dock) {
             if (!*id) continue;
             WdApp *app = dock_parse_pinned(id);
             WdDockItem *it = dock_new_item(dock);
+            it->layout_index = i;
             it->app = app;
             const char *mid = NULL;
             if (app)
@@ -337,6 +344,7 @@ void dock_rebuild_items(Dock *dock) {
             }
             if (!name[0]) g_strlcpy(name, cmd, sizeof(name));
             WdDockItem *it = dock_new_item(dock);
+            it->layout_index = i;
             it->source = WD_ITEM_LAUNCHER;
             it->launch_cmd = strdup(cmd);
             it->launcher_name = strdup(name);
@@ -346,11 +354,13 @@ void dock_rebuild_items(Dock *dock) {
             int wk = widget_kind_from_name(spec + 7);
             if (wk < 0) continue;
             WdDockItem *it = dock_new_item(dock);
+            it->layout_index = i;
             it->source = WD_ITEM_WIDGET;
             it->widget_kind = wk;
             it->layout_spec = strdup(spec);
         } else if (!strcmp(spec, "divider")) {
             WdDockItem *it = dock_new_item(dock);
+            it->layout_index = i;
             it->source = WD_ITEM_DIVIDER;
             it->layout_spec = strdup(spec);
         }
@@ -864,6 +874,60 @@ static int widget_battery_percent(void) {
     return pct;
 }
 
+static int widget_disk_percent(void) {
+    struct statvfs st;
+    if (statvfs("/", &st) != 0 || st.f_blocks == 0) return -1;
+    unsigned long long total = (unsigned long long)st.f_blocks;
+    unsigned long long used = total - (unsigned long long)st.f_bfree;
+    int pct = (int)(used * 100ULL / total);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+
+/* Combined RX+TX bytes/second over all non-loopback interfaces. */
+static unsigned long long widget_net_rate(void) {
+    static unsigned long long prev_bytes = 0;
+    static uint64_t prev_ms = 0;
+    FILE *f = fopen("/proc/net/dev", "r");
+    if (!f) return 0;
+    char line[512];
+    if (!fgets(line, sizeof(line), f)) {
+        /* skip header */
+    }
+    unsigned long long total = 0;
+    while (fgets(line, sizeof(line), f)) {
+        char *colon = strchr(line, ':');
+        if (!colon) continue;
+        char *name = line;
+        while (*name == ' ' || *name == '\t') name++;
+        if (!strncmp(name, "lo:", 3)) continue;
+        unsigned long long rx = 0, tx = 0;
+        if (sscanf(colon + 1,
+                   "%llu %*s %*s %*s %*s %*s %*s %*s %llu", &rx,
+                   &tx) == 2)
+            total += rx + tx;
+    }
+    fclose(f);
+    uint64_t now = dock_now_ms();
+    unsigned long long rate = 0;
+    if (prev_ms && now > prev_ms && total >= prev_bytes)
+        rate = (total - prev_bytes) * 1000ULL / (now - prev_ms);
+    prev_bytes = total;
+    prev_ms = now;
+    return rate;
+}
+
+static long long widget_uptime_seconds(void) {
+    FILE *f = fopen("/proc/uptime", "r");
+    if (!f) return -1;
+    double up = 0;
+    long long secs = -1;
+    if (fscanf(f, "%lf", &up) == 1) secs = (long long)up;
+    fclose(f);
+    return secs;
+}
+
 static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     double x = it->x, y = it->y, w = it->w, h = it->h;
     double r = 9, xx = x + 2, yy = y + 2, ww = w - 4, hh = h - 4;
@@ -882,6 +946,7 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
 
     char top[64] = "", bottom[64] = "";
     int value = -1;
+    bool percent = false;
     switch (it->widget_kind) {
     case WD_WIDGET_CLOCK: {
         time_t now = time(NULL);
@@ -891,22 +956,67 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
         strftime(bottom, sizeof(bottom), "%H:%M", &tmv);
         break;
     }
+    case WD_WIDGET_DATE: {
+        time_t now = time(NULL);
+        struct tm tmv;
+        localtime_r(&now, &tmv);
+        static const char *wdays[7] = { "周日", "周一", "周二", "周三",
+                                        "周四", "周五", "周六" };
+        snprintf(top, sizeof(top), "%s", wdays[tmv.tm_wday % 7]);
+        strftime(bottom, sizeof(bottom), "%m/%d", &tmv);
+        break;
+    }
     case WD_WIDGET_CPU:
         value = widget_cpu_percent();
         snprintf(top, sizeof(top), "%s", "CPU");
+        percent = true;
         break;
     case WD_WIDGET_MEM:
         value = widget_mem_percent();
         snprintf(top, sizeof(top), "%s", "MEM");
+        percent = true;
         break;
+    case WD_WIDGET_DISK:
+        value = widget_disk_percent();
+        snprintf(top, sizeof(top), "%s", "DISK");
+        percent = true;
+        break;
+    case WD_WIDGET_NET: {
+        unsigned long long rate = widget_net_rate();
+        snprintf(top, sizeof(top), "%s", "NET");
+        if (rate >= 1048576ULL)
+            snprintf(bottom, sizeof(bottom), "%.1fM",
+                     (double)rate / 1048576.0);
+        else if (rate >= 1024ULL)
+            snprintf(bottom, sizeof(bottom), "%lluK", rate / 1024ULL);
+        else
+            snprintf(bottom, sizeof(bottom), "%lluB", rate);
+        break;
+    }
+    case WD_WIDGET_UPTIME: {
+        long long up = widget_uptime_seconds();
+        snprintf(top, sizeof(top), "%s", "UP");
+        if (up < 0)
+            snprintf(bottom, sizeof(bottom), "%s", "--");
+        else if (up >= 86400)
+            snprintf(bottom, sizeof(bottom), "%lldd%lldh", up / 86400,
+                     (up % 86400) / 3600);
+        else if (up >= 3600)
+            snprintf(bottom, sizeof(bottom), "%lldh%lldm", up / 3600,
+                     (up % 3600) / 60);
+        else
+            snprintf(bottom, sizeof(bottom), "%lldm", up / 60);
+        break;
+    }
     case WD_WIDGET_BATTERY:
         value = widget_battery_percent();
         snprintf(top, sizeof(top), "%s", "BAT");
+        percent = true;
         break;
     default:
         break;
     }
-    if (it->widget_kind != WD_WIDGET_CLOCK) {
+    if (percent) {
         if (value >= 0)
             snprintf(bottom, sizeof(bottom), "%d%%", value);
         else
@@ -1207,9 +1317,44 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     WdCtxItem items[WD_CTX_MAX_ITEMS];
     int n = 0;
 
+    /* Divider item: remove this section separator directly from the dock. */
+    if (it->source == WD_ITEM_DIVIDER) {
+        items[n++] = (WdCtxItem){"删除此分隔线", WD_CTX_DIV_DELETE, true};
+        items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
+        items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
+        if (dock->menu->output != dock->output)
+            dock->menu->output = dock->output;
+        menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n,
+                          it);
+        return;
+    }
+
+    /* Widget item: section editing + global actions. */
+    if (it->source == WD_ITEM_WIDGET) {
+        if (it->layout_index >= 0) {
+            items[n++] =
+                (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
+            items[n++] =
+                (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
+        }
+        items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
+        items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
+        if (dock->menu->output != dock->output)
+            dock->menu->output = dock->output;
+        menu_show_context(dock->menu, dock_icon_anchor(dock, it), 0, items, n,
+                          it);
+        return;
+    }
+
     /* Launcher items have a short menu (launch / settings / quit). */
     if (it->source == WD_ITEM_LAUNCHER) {
         items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
+        if (it->layout_index >= 0) {
+            items[n++] =
+                (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
+            items[n++] =
+                (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
+        }
         items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
         items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
         if (dock->menu->output != dock->output)
@@ -1227,6 +1372,12 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
         items[n++] = (WdCtxItem){"关闭软件", WD_CTX_CLOSE_ALL, true};
     items[n++] = pinned ? (WdCtxItem){"取消固定", WD_CTX_UNPIN, true}
                         : (WdCtxItem){"固定到 Dock", WD_CTX_PIN, true};
+    if (it->layout_index >= 0) {
+        items[n++] =
+            (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
+        items[n++] =
+            (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
+    }
     items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
     items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
 
@@ -1271,13 +1422,14 @@ static int dock_point_anchor(const Dock *dock, int sx, int sy) {
  * cookie is the Dock pointer so main.c can open settings for this output. */
 static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
     if (!dock->menu) return;
-    WdCtxItem items[2] = {
+    WdCtxItem items[3] = {
+        {"在末尾添加分隔线", WD_CTX_DIV_ADD_END, true},
         {"设置", WD_CTX_SETTINGS, true},
         {"退出 Waydock", WD_CTX_QUIT, true},
     };
     if (dock->menu->output != dock->output)
         dock->menu->output = dock->output;
-    menu_show_context(dock->menu, dock_point_anchor(dock, sx, sy), 0, items, 2,
+    menu_show_context(dock->menu, dock_point_anchor(dock, sx, sy), 0, items, 3,
                       dock);
 }
 
@@ -1390,12 +1542,7 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
         dock->press_index = -1;
         dock->item_dragging = false;
         if (hit >= 0) {
-            WdDockItem *it = &dock->items[hit];
-            if (it->source == WD_ITEM_WIDGET ||
-                it->source == WD_ITEM_DIVIDER)
-                dock_show_dock_menu(dock, x, y);
-            else
-                dock_show_context_menu(dock, it);
+            dock_show_context_menu(dock, &dock->items[hit]);
         } else {
             dock_show_dock_menu(dock, x, y);
         }

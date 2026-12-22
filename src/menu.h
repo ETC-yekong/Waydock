@@ -23,6 +23,10 @@ typedef enum {
     WD_CTX_UNPIN,        /* unpin the app from the dock */
     WD_CTX_SETTINGS,     /* open the settings GUI */
     WD_CTX_QUIT,         /* quit waydock */
+    WD_CTX_DIV_DELETE,   /* remove this divider item */
+    WD_CTX_DIV_ADD_BEFORE, /* insert a divider before the item */
+    WD_CTX_DIV_ADD_AFTER,  /* insert a divider after the item */
+    WD_CTX_DIV_ADD_END,    /* append a divider at the end of the dock */
 } WdCtxAction;
 
 /* A single context-menu entry. */

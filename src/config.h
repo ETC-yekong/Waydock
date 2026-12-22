@@ -167,6 +167,8 @@ int config_layout_append(WaydockConfig *cfg, const char *entry);
 int config_layout_remove(WaydockConfig *cfg, const char *entry);
 /* Remove the entry at index idx. */
 void config_layout_remove_at(WaydockConfig *cfg, int idx);
+/* Insert `entry` at index idx (clamped to the current range). */
+void config_layout_insert_at(WaydockConfig *cfg, int idx, const char *entry);
 /* Replace the entire layout list with copies of `entries` (n items). */
 void config_layout_set(WaydockConfig *cfg, char **entries, int n);
 

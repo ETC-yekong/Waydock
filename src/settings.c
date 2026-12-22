@@ -167,8 +167,12 @@ static int layout_nth_divider(const WaydockConfig *cfg, int n) {
 static const char *widget_label_from_entry(const char *entry) {
     const char *type = entry + 7;
     if (!strcmp(type, "clock")) return "时钟";
+    if (!strcmp(type, "date")) return "日期";
     if (!strcmp(type, "cpu")) return "CPU";
     if (!strcmp(type, "mem")) return "内存";
+    if (!strcmp(type, "disk")) return "磁盘";
+    if (!strcmp(type, "net")) return "网络";
+    if (!strcmp(type, "uptime")) return "运行时间";
     if (!strcmp(type, "battery")) return "电池";
     return type;
 }
@@ -850,22 +854,25 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_ICON_PACK, x, y, 200, 34);
         set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, y, 110, 34);
     } else if (s->tab == TAB_WIDGETS) {
-        int y = 70;
         int rw = (cw - 3 * 8) / 4;
-        const int wbtns[4] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_CPU,
-                               WD_SK_BTN_W_MEM, WD_SK_BTN_W_BAT };
-        for (int i = 0; i < 4; i++)
+        const int wbtns[8] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+                               WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
+                               WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
+                               WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT };
+        for (int i = 0; i < 8; i++)
             set_widget(s, (WdSettingWidgetKind)wbtns[i],
-                       x + i * (rw + 8), y, rw, 32);
-        int wy = 132;
+                       x + (i % 4) * (rw + 8), 70 + (i / 4) * 40, rw, 32);
+        set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 152, 60, 26);
+        set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 152, 60, 26);
+        int wy = 186;
         for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_ROW_BASE + r),
                        x, wy + r * 34, cw - 56, 30);
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_DEL_BASE + r),
                        x + cw - 50, wy + r * 34 + 2, 48, 26);
         }
-        set_widget(s, WD_SK_BTN_DIV_ADD, x, 306, 130, 32);
-        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 306, 140, 32);
+        set_widget(s, WD_SK_BTN_DIV_ADD, x, 340, 130, 32);
+        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 340, 140, 32);
     } else if (s->tab == TAB_ICONS) {
         int y = 70;
         set_widget(s, WD_SK_I_APP, x + 50, y, cw - 50, 28);
@@ -1238,26 +1245,38 @@ static void paint_beauty_page(WdSettings *s, cairo_t *cr) {
 static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     const WdSettingWidget *first = &s->widgets[WD_SK_BTN_W_CLOCK];
     draw_section(cr, first->x, first->y - 14, "添加小组件");
-    const int btns[4] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_CPU,
-                          WD_SK_BTN_W_MEM, WD_SK_BTN_W_BAT };
-    const char *labels[4] = { "时钟", "CPU", "内存", "电池" };
-    for (int i = 0; i < 4; i++) {
+    const int btns[8] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+                          WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
+                          WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
+                          WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT };
+    const char *labels[8] = { "时钟", "日期", "CPU", "内存",
+                              "磁盘", "网络", "运行时间", "电池" };
+    for (int i = 0; i < 8; i++) {
         const WdSettingWidget *wd = &s->widgets[btns[i]];
         draw_button(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
                     s->hover == btns[i], true);
     }
 
+    const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_W_PREV];
+    const WdSettingWidget *next = &s->widgets[WD_SK_BTN_W_NEXT];
     const WdSettingWidget *row0 = &s->widgets[WD_SK_W_ROW_BASE];
-    draw_section(cr, row0->x, row0->y - 12, "已添加的小组件");
+    draw_section(cr, row0->x, prev->y + 18, "已添加的小组件");
     int total = layout_count_prefix(s->cfg, "widget|");
+    if (total > WD_SETTINGS_WIDGET_ROWS) {
+        draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
+                    s->hover == WD_SK_BTN_W_PREV, false);
+        draw_button(cr, next->x, next->y, next->w, next->h, "下页",
+                    s->hover == WD_SK_BTN_W_NEXT, false);
+    }
     if (total <= 0) {
         text_set_font(cr, 12.0, 0);
         cairo_set_source_rgba(cr, 0.6, 0.62, 0.68, 1.0);
         text_draw(cr, row0->x, row0->y + 18,
                   "还没有小组件：点击上方按钮添加");
     }
+    int start = s->widget_page * WD_SETTINGS_WIDGET_ROWS;
     for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
-        int li = layout_nth_prefix(s->cfg, "widget|", r);
+        int li = layout_nth_prefix(s->cfg, "widget|", start + r);
         if (li < 0) break;
         const WdSettingWidget *row = &s->widgets[WD_SK_W_ROW_BASE + r];
         if (s->hover == WD_SK_W_ROW_BASE + r) {
@@ -1286,7 +1305,7 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     text_set_font(cr, 12.0, 0);
     cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
     draw_text_clip(cr, dadd->x, dadd->y + dadd->h + 22, SETTINGS_CW, 12.0,
-                   "在 dock 中拖动图标或分隔线，可把图标放入不同分区");
+                   "可直接在 dock 上编辑分区：拖动分隔线，或右键图标/空白处");
     if (s->status[0]) {
         if (s->status_ok)
             cairo_set_source_rgba(cr, 0.55, 0.82, 0.65, 1.0);
@@ -1882,6 +1901,7 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->i_icon[0] = '\0';
     s->i_cursor = 0;
     s->icon_page = 0;
+    s->widget_page = 0;
     s->status[0] = '\0';
 
     settings_place(s);
@@ -1908,6 +1928,7 @@ void settings_close(WdSettings *s) {
     s->l_cursor = 0;
     s->icon_edit_field = 0;
     s->i_cursor = 0;
+    s->widget_page = 0;
     settings_teardown_surface(s);
     /* Notify the owner while the draft is still valid so it can drop any
      * live preview and restore the applied config. */
@@ -2186,9 +2207,12 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             }
             break;
         /* ---- widgets / sections page ---- */
-        case WD_SK_BTN_W_CLOCK: case WD_SK_BTN_W_CPU:
-        case WD_SK_BTN_W_MEM: case WD_SK_BTN_W_BAT: {
-            static const char *types[4] = { "clock", "cpu", "mem",
+        case WD_SK_BTN_W_CLOCK: case WD_SK_BTN_W_DATE:
+        case WD_SK_BTN_W_CPU: case WD_SK_BTN_W_MEM:
+        case WD_SK_BTN_W_DISK: case WD_SK_BTN_W_NET:
+        case WD_SK_BTN_W_UPTIME: case WD_SK_BTN_W_BAT: {
+            static const char *types[8] = { "clock", "date",  "cpu", "mem",
+                                            "disk",  "net",   "uptime",
                                             "battery" };
             int k = wd - WD_SK_BTN_W_CLOCK;
             char spec[64];
@@ -2202,6 +2226,22 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                 set_status(s, false, "该小组件已存在");
             }
             settings_render(s);
+            break;
+        }
+        case WD_SK_BTN_W_PREV:
+            if (s->widget_page > 0) {
+                s->widget_page--;
+                settings_render(s);
+            }
+            break;
+        case WD_SK_BTN_W_NEXT: {
+            int pages = (layout_count_prefix(s->cfg, "widget|") +
+                         WD_SETTINGS_WIDGET_ROWS - 1) /
+                        WD_SETTINGS_WIDGET_ROWS;
+            if (s->widget_page + 1 < pages) {
+                s->widget_page++;
+                settings_render(s);
+            }
             break;
         }
         case WD_SK_BTN_DIV_ADD:
@@ -2395,7 +2435,9 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             if (wd >= WD_SK_W_DEL_BASE &&
                 wd < WD_SK_W_DEL_BASE + WD_SETTINGS_WIDGET_ROWS) {
                 int r = wd - WD_SK_W_DEL_BASE;
-                int li = layout_nth_prefix(s->cfg, "widget|", r);
+                int li = layout_nth_prefix(
+                    s->cfg, "widget|",
+                    s->widget_page * WD_SETTINGS_WIDGET_ROWS + r);
                 if (li >= 0) {
                     config_layout_remove_at(s->cfg, li);
                     mark_edited(s);

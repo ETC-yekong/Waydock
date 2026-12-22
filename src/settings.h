@@ -65,9 +65,15 @@ typedef enum {
     WD_SK_BTN_ICON_PACK_CLEAR,
     /* widgets page (dock components + section dividers) */
     WD_SK_BTN_W_CLOCK,
+    WD_SK_BTN_W_DATE,
     WD_SK_BTN_W_CPU,
     WD_SK_BTN_W_MEM,
+    WD_SK_BTN_W_DISK,
+    WD_SK_BTN_W_NET,
+    WD_SK_BTN_W_UPTIME,
     WD_SK_BTN_W_BAT,
+    WD_SK_BTN_W_PREV,
+    WD_SK_BTN_W_NEXT,
     WD_SK_BTN_DIV_ADD,
     WD_SK_BTN_DIV_REM,
     WD_SK_W_ROW_BASE,
@@ -225,6 +231,7 @@ typedef struct WdSettings {
     char i_icon[WD_SETTINGS_CMD_MAX];
     int i_cursor;
     int icon_page;
+    int widget_page;
 
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);
