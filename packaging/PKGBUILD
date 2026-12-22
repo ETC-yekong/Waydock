@@ -1,8 +1,8 @@
 # Maintainer: ETC-yekong <3117035748@qq.com>
 pkgname=waydock
-pkgver=0.0.8.dev
+pkgver=0.1.0.stable
 pkgrel=1
-_appver=0.0.8-dev
+_appver=0.1.0-stable
 pkgdesc="Lightweight native Wayland dock (terminal-only, no desktop entry)"
 arch=('x86_64')
 url="https://github.com/ETC-yekong/Waydock"

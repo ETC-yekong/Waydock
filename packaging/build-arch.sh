@@ -8,7 +8,7 @@ if [ -z "$ver" ]; then
     echo "could not read WAYDOCK_VERSION from CMakeLists.txt" >&2
     exit 1
 fi
-pkgver=$(printf '%s\n' "$ver" | sed 's/-dev$/.dev/')
+pkgver=$(printf '%s\n' "$ver" | sed 's/-dev$/.dev/; s/-stable$/.stable/')
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
