@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1=".08" y1="0" x2=".92" y2="1">
+      <stop offset="0" stop-color="#34425E"/><stop offset=".5" stop-color="#1E2A42"/><stop offset="1" stop-color="#0A111E"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx=".5" cy=".04" r=".72">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".34"/>
+      <stop offset=".58" stop-color="#ffffff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset=".42" stop-color="#ffffff" stop-opacity="0.029"/>
+      <stop offset=".58" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity=".08"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect x="100" y="92" width="824" height="824" rx="186"/>
+    </clipPath>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="168%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="30" result="blur"/>
+      <feOffset in="blur" dx="0" dy="30"/>
+    </filter>
+    <filter id="gs" x="-25%" y="-25%" width="150%" height="165%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur"/>
+      <feOffset in="blur" dx="0" dy="16" result="offset"/>
+      <feColorMatrix in="offset" type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .3 0" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    
+    <linearGradient id="miniGloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".34"/>
+      <stop offset=".55" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity=".14"/>
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#shadow)" opacity="0.55">
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="#000000"/>
+  </g>
+  <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <g clip-path="url(#clip)">
+    <g filter="url(#gs)"><rect x="226" y="218" width="164" height="164" rx="44" fill="#FF5F57"/><rect x="226" y="218" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="430" y="218" width="164" height="164" rx="44" fill="#FEBC2E"/><rect x="430" y="218" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="634" y="218" width="164" height="164" rx="44" fill="#34C759"/><rect x="634" y="218" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="226" y="422" width="164" height="164" rx="44" fill="#0A84FF"/><rect x="226" y="422" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="430" y="422" width="164" height="164" rx="44" fill="#BF5AF2"/><rect x="430" y="422" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="634" y="422" width="164" height="164" rx="44" fill="#FF9F0A"/><rect x="634" y="422" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="226" y="626" width="164" height="164" rx="44" fill="#5AC8FA"/><rect x="226" y="626" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="430" y="626" width="164" height="164" rx="44" fill="#FF375F"/><rect x="430" y="626" width="164" height="164" rx="44" fill="url(#miniGloss)"/><rect x="634" y="626" width="164" height="164" rx="44" fill="#30D158"/><rect x="634" y="626" width="164" height="164" rx="44" fill="url(#miniGloss)"/></g>
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#topGlow)"/>
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#gloss)"/>
+    <rect x="103" y="95" width="818" height="818" rx="183.5" fill="none" stroke="#000000" stroke-opacity=".22" stroke-width="6"/><rect x="110" y="102" width="804" height="804" rx="177" fill="none" stroke="#ffffff" stroke-opacity=".26" stroke-width="5"/>
+  </g>
+</svg>

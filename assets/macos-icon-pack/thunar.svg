@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1=".08" y1="0" x2=".92" y2="1">
+      <stop offset="0" stop-color="#4FC8FF"/><stop offset=".55" stop-color="#1D86F4"/><stop offset="1" stop-color="#0B5BD3"/>
+    </linearGradient>
+    <radialGradient id="topGlow" cx=".5" cy=".04" r=".72">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".34"/>
+      <stop offset=".58" stop-color="#ffffff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset=".42" stop-color="#ffffff" stop-opacity="0.032"/>
+      <stop offset=".58" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="1" stop-color="#000000" stop-opacity=".08"/>
+    </linearGradient>
+    <clipPath id="clip">
+      <rect x="100" y="92" width="824" height="824" rx="186"/>
+    </clipPath>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="168%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="30" result="blur"/>
+      <feOffset in="blur" dx="0" dy="30"/>
+    </filter>
+    <filter id="gs" x="-25%" y="-25%" width="150%" height="165%" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="12" result="blur"/>
+      <feOffset in="blur" dx="0" dy="16" result="offset"/>
+      <feColorMatrix in="offset" type="matrix"
+        values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .3 0" result="shadow"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    
+    <linearGradient id="face" x1="0" y1="0" x2=".85" y2="1">
+      <stop offset="0" stop-color="#D9F8FF"/>
+      <stop offset=".55" stop-color="#A5E8FF"/>
+      <stop offset="1" stop-color="#70CEFF"/>
+    </linearGradient>
+  </defs>
+
+  <g filter="url(#shadow)" opacity="0.5">
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="#000000"/>
+  </g>
+  <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#tile)"/>
+  <g clip-path="url(#clip)">
+    
+    <g filter="url(#gs)">
+      <path d="M100 92 H552 C552 246 560 348 608 446 C656 542 692 632 672 734 C654 828 578 892 486 916 H100 Z"
+            fill="url(#face)" opacity=".96"/>
+      <path d="M552 92 C552 246 560 348 608 446 C656 542 692 632 672 734 C654 828 578 892 486 916"
+            fill="none" stroke="#0B5BCF" stroke-opacity=".22" stroke-width="10"/>
+      <rect x="386" y="316" width="84" height="192" rx="42" fill="#082F6B"/>
+      <rect x="618" y="316" width="84" height="192" rx="42" fill="#082F6B"/>
+      <path d="M388 600 C420 676 604 688 652 598" fill="none" stroke="#082F6B"
+            stroke-width="50" stroke-linecap="round"/>
+    </g>
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#topGlow)"/>
+    <rect x="100" y="92" width="824" height="824" rx="186" fill="url(#gloss)"/>
+    <rect x="103" y="95" width="818" height="818" rx="183.5" fill="none" stroke="#000000" stroke-opacity=".22" stroke-width="6"/><rect x="110" y="102" width="804" height="804" rx="177" fill="none" stroke="#ffffff" stroke-opacity=".26" stroke-width="5"/>
+  </g>
+</svg>
