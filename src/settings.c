@@ -21,6 +21,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "app.h"
+#include "logo.h"
 #include "text.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
@@ -1343,22 +1344,7 @@ static void paint_tabs(WdSettings *s, cairo_t *cr) {
     static const char *names[9] = { "位置", "尺寸", "行为", "美化", "组件",
                                     "图标", "启动器", "配置", "关于" };
     /* App tile in the sidebar header. */
-    cairo_pattern_t *g = cairo_pattern_create_linear(0, 16, 0, 44);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.32, 0.60, 1.0, 1.0);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.12, 0.38, 0.86, 1.0);
-    rounded_rect(cr, 14, 16, 28, 28, 8);
-    cairo_set_source(cr, g);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(g);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.22);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-    text_set_font(cr, 16.0, 1);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.97);
-    {
-        double tw = text_width(16.0, "W");
-        text_draw(cr, 14 + (28 - tw) / 2.0, 36, "W");
-    }
+    waydock_logo_draw(cr, 14, 16, 28);
     text_set_font(cr, 15.0, 1);
     cairo_set_source_rgba(cr, 0.95, 0.96, 0.99, 1.0);
     text_draw(cr, 52, 31, "Waydock");
@@ -1775,25 +1761,7 @@ static void paint_config_page(WdSettings *s, cairo_t *cr) {
 static void paint_about_page(WdSettings *s, cairo_t *cr) {
     /* App identity card. */
     draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 116);
-    double tile = 56;
-    double tx = SETTINGS_CX, ty = 104;
-    rounded_rect(cr, tx, ty, tile, tile, 14);
-    cairo_pattern_t *tg =
-        cairo_pattern_create_linear(0, ty, 0, ty + tile);
-    cairo_pattern_add_color_stop_rgba(tg, 0.0, 0.32, 0.60, 1.0, 1.0);
-    cairo_pattern_add_color_stop_rgba(tg, 1.0, 0.12, 0.38, 0.86, 1.0);
-    cairo_set_source(cr, tg);
-    cairo_fill_preserve(cr);
-    cairo_pattern_destroy(tg);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.22);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-    text_set_font(cr, 28.0, 1);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.97);
-    {
-        double ww = text_width(28.0, "W");
-        text_draw(cr, tx + (tile - ww) / 2.0, ty + tile / 2.0 + 10, "W");
-    }
+    waydock_logo_draw(cr, SETTINGS_CX, 104, 56);
 
     double text_x = SETTINGS_CX + 76;
     text_set_font(cr, 23.0, 1);
