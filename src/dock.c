@@ -9,6 +9,7 @@
 #include <time.h>
 #include <glib.h>
 
+#include <dirent.h>
 #include <sys/mman.h>
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
@@ -292,6 +293,7 @@ static int widget_kind_from_name(const char *name) {
     if (!strcmp(name, "net")) return WD_WIDGET_NET;
     if (!strcmp(name, "uptime")) return WD_WIDGET_UPTIME;
     if (!strcmp(name, "battery")) return WD_WIDGET_BATTERY;
+    if (!strcmp(name, "trash")) return WD_WIDGET_TRASH;
     return -1;
 }
 
@@ -910,8 +912,200 @@ static long long widget_uptime_seconds(void) {
     return secs;
 }
 
+/* Number of entries in the user's freedesktop trash. The trash can icon
+ * switches to its "full" look when this is non-zero (macOS-style). */
+static int widget_trash_count(void) {
+    const char *xdg = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    char path[1024];
+    if (xdg && *xdg)
+        snprintf(path, sizeof(path), "%s/Trash/files", xdg);
+    else if (home && *home)
+        snprintf(path, sizeof(path), "%s/.local/share/Trash/files", home);
+    else
+        return 0;
+    DIR *dir = opendir(path);
+    if (!dir) return 0;
+    int count = 0;
+    struct dirent *ent;
+    while ((ent = readdir(dir))) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
+        if (++count > 0) break;
+    }
+    closedir(dir);
+    return count;
+}
+
+static void dock_icon_round_rect(cairo_t *cr, double x, double y, double w,
+                                 double h, double r) {
+    if (r > w / 2.0) r = w / 2.0;
+    if (r > h / 2.0) r = h / 2.0;
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI_2, 0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI_2);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI_2, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, 3 * M_PI_2);
+    cairo_close_path(cr);
+}
+
+/* Small polished-metal bar used for the trash can's rim and lid. */
+static void dock_trash_metal_bar(cairo_t *cr, double x, double y, double w,
+                                 double h) {
+    dock_icon_round_rect(cr, x, y, w, h, h / 2.0);
+    cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
+    cairo_pattern_add_color_stop_rgba(g, 0.0, 1.0, 1.0, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgba(g, 0.48, 0.88, 0.90, 0.94, 0.98);
+    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.61, 0.64, 0.71, 0.98);
+    cairo_set_source(cr, g);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.48);
+    cairo_set_line_width(cr, 0.7);
+    cairo_stroke(cr);
+    cairo_pattern_destroy(g);
+}
+
+static void dock_trash_body_path(cairo_t *cr, double cx, double ty, double by,
+                                 double top_hw, double bot_hw, double br) {
+    cairo_new_path(cr);
+    cairo_move_to(cr, cx - top_hw, ty);
+    cairo_line_to(cr, cx - bot_hw, by - br);
+    cairo_curve_to(cr, cx - bot_hw, by, cx - bot_hw + br, by,
+                   cx - bot_hw + br, by);
+    cairo_line_to(cr, cx + bot_hw - br, by);
+    cairo_curve_to(cr, cx + bot_hw, by, cx + bot_hw, by - br, cx + bot_hw,
+                   by - br);
+    cairo_line_to(cr, cx + top_hw, ty);
+    cairo_close_path(cr);
+}
+
+/* macOS-inspired trash can: silver tapered body with vertical ribs, a rim,
+ * a lid with an arched handle, and a shadow. When the trash is non-empty the
+ * lid tilts open and crumpled paper peeks out. */
+static void dock_paint_trash_icon(cairo_t *cr, double x, double y, double w,
+                                  double h, bool full) {
+    double s = w < h ? w : h;
+    double cx = x + w / 2.0;
+    double cy = y + h / 2.0 + 0.005 * s;
+    double ty = cy - 0.185 * s, by = cy + 0.325 * s;
+    double top_hw = 0.245 * s, bot_hw = 0.185 * s, br = 0.055 * s;
+
+    cairo_save(cr);
+
+    /* Soft shadow under the can. */
+    cairo_save(cr);
+    cairo_translate(cr, cx, by + 0.07 * s);
+    cairo_scale(cr, 1.0, 0.24);
+    cairo_arc(cr, 0, 0, 0.30 * s, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.30);
+    cairo_fill(cr);
+    cairo_restore(cr);
+
+    /* Papers sticking out of a full bin. */
+    if (full) {
+        cairo_pattern_t *pg = cairo_pattern_create_linear(
+            0, ty - 0.16 * s, 0, ty + 0.02 * s);
+        cairo_pattern_add_color_stop_rgba(pg, 0.0, 1.0, 0.995, 0.98, 1.0);
+        cairo_pattern_add_color_stop_rgba(pg, 1.0, 0.80, 0.80, 0.78, 1.0);
+        cairo_new_path(cr);
+        cairo_move_to(cr, cx - 0.17 * s, ty + 0.02 * s);
+        cairo_line_to(cr, cx - 0.19 * s, ty - 0.07 * s);
+        cairo_line_to(cr, cx - 0.11 * s, ty - 0.13 * s);
+        cairo_line_to(cr, cx - 0.02 * s, ty - 0.09 * s);
+        cairo_line_to(cr, cx + 0.07 * s, ty - 0.15 * s);
+        cairo_line_to(cr, cx + 0.15 * s, ty - 0.08 * s);
+        cairo_line_to(cr, cx + 0.18 * s, ty + 0.02 * s);
+        cairo_close_path(cr);
+        cairo_set_source(cr, pg);
+        cairo_fill_preserve(cr);
+        cairo_set_source_rgba(cr, 0.35, 0.36, 0.38, 0.45);
+        cairo_set_line_width(cr, 0.8);
+        cairo_stroke(cr);
+        cairo_set_source_rgba(cr, 0.50, 0.50, 0.48, 0.55);
+        cairo_set_line_width(cr, 0.65);
+        cairo_move_to(cr, cx - 0.11 * s, ty - 0.08 * s);
+        cairo_line_to(cr, cx - 0.01 * s, ty - 0.015 * s);
+        cairo_move_to(cr, cx + 0.04 * s, ty - 0.10 * s);
+        cairo_line_to(cr, cx + 0.10 * s, ty - 0.03 * s);
+        cairo_stroke(cr);
+        cairo_pattern_destroy(pg);
+    }
+
+    /* Tapered bin body. */
+    dock_trash_body_path(cr, cx, ty, by, top_hw, bot_hw, br);
+    cairo_pattern_t *g = cairo_pattern_create_linear(0, ty, 0, by);
+    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.97, 0.98, 1.0, 0.97);
+    cairo_pattern_add_color_stop_rgba(g, 0.40, 0.84, 0.86, 0.92, 0.96);
+    cairo_pattern_add_color_stop_rgba(g, 0.75, 0.66, 0.69, 0.76, 0.94);
+    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.50, 0.53, 0.60, 0.94);
+    cairo_set_source(cr, g);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.42);
+    cairo_set_line_width(cr, 0.8);
+    cairo_stroke(cr);
+
+    /* Ribs, top inner shadow and cylindrical side shading, clipped to body. */
+    cairo_save(cr);
+    dock_trash_body_path(cr, cx, ty, by, top_hw, bot_hw, br);
+    cairo_clip(cr);
+    for (int i = -2; i <= 2; i++) {
+        double t = (i / 2.0) * 0.84;
+        double xt = cx + top_hw * t;
+        double xb = cx + bot_hw * t;
+        cairo_move_to(cr, xt, ty + 0.025 * s);
+        cairo_line_to(cr, xb, by - 0.035 * s);
+        cairo_set_source_rgba(cr, 0.28, 0.31, 0.37, 0.32);
+        cairo_set_line_width(cr, 0.75);
+        cairo_stroke(cr);
+    }
+    cairo_pattern_t *sg =
+        cairo_pattern_create_linear(0, ty, 0, ty + 0.13 * s);
+    cairo_pattern_add_color_stop_rgba(sg, 0.0, 0, 0, 0, 0.24);
+    cairo_pattern_add_color_stop_rgba(sg, 1.0, 0, 0, 0, 0.0);
+    cairo_set_source(cr, sg);
+    cairo_rectangle(cr, cx - top_hw - 1, ty, top_hw * 2 + 2, 0.13 * s);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sg);
+    cairo_pattern_t *sh = cairo_pattern_create_linear(
+        cx - top_hw, 0, cx + top_hw, 0);
+    cairo_pattern_add_color_stop_rgba(sh, 0.0, 0, 0, 0, 0.26);
+    cairo_pattern_add_color_stop_rgba(sh, 0.22, 0, 0, 0, 0.0);
+    cairo_pattern_add_color_stop_rgba(sh, 0.78, 0, 0, 0, 0.0);
+    cairo_pattern_add_color_stop_rgba(sh, 1.0, 0, 0, 0, 0.28);
+    cairo_set_source(cr, sh);
+    cairo_rectangle(cr, cx - top_hw - 1, ty - 1, top_hw * 2 + 2,
+                    by - ty + 2);
+    cairo_fill(cr);
+    cairo_pattern_destroy(sh);
+    cairo_restore(cr);
+    cairo_pattern_destroy(g);
+
+    /* Rim. */
+    dock_trash_metal_bar(cr, cx - 0.275 * s, ty - 0.035 * s, 0.55 * s,
+                         0.07 * s);
+
+    /* Lid + arched handle (tilted when full). */
+    double lid_cy = ty - (full ? 0.095 : 0.075) * s;
+    cairo_save(cr);
+    cairo_translate(cr, cx, lid_cy);
+    if (full) cairo_rotate(cr, -0.26);
+    cairo_set_source_rgba(cr, 0.86, 0.88, 0.93, 0.97);
+    cairo_set_line_width(cr, 0.04 * s);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, 0, -0.02 * s, 0.07 * s, M_PI, 2 * M_PI);
+    cairo_stroke(cr);
+    dock_trash_metal_bar(cr, -0.30 * s, -0.035 * s, 0.60 * s, 0.07 * s);
+    cairo_restore(cr);
+
+    cairo_restore(cr);
+}
+
 static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     double x = it->x, y = it->y, w = it->w, h = it->h;
+    if (it->widget_kind == WD_WIDGET_TRASH) {
+        dock_paint_trash_icon(cr, x, y, w, h, widget_trash_count() > 0);
+        return;
+    }
     double r = 9, xx = x + 2, yy = y + 2, ww = w - 4, hh = h - 4;
     cairo_save(cr);
     cairo_new_sub_path(cr);
@@ -1313,6 +1507,8 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
 
     /* Widget item: section editing + global actions. */
     if (it->source == WD_ITEM_WIDGET) {
+        if (it->widget_kind == WD_WIDGET_TRASH)
+            items[n++] = (WdCtxItem){"打开回收站", WD_CTX_OPEN_TRASH, true};
         if (it->layout_index >= 0) {
             items[n++] =
                 (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
@@ -1415,6 +1611,13 @@ static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
                       dock);
 }
 
+/* Open the desktop trash (freedesktop trash:// URI) in the user's default
+ * file manager. Falls back to gio when xdg-open is unavailable. */
+bool dock_open_trash(void) {
+    if (app_launch_command("xdg-open trash:///")) return true;
+    return app_launch_command("gio open trash:///");
+}
+
 /* Persist the current item order into cfg->layout. Running items that are
  * not yet part of the layout become pinned layout entries at their new
  * position. main.c persists the config and rebuilds every dock afterwards. */
@@ -1489,7 +1692,14 @@ static void dock_reorder_drag(Dock *dock, int x, int y) {
 /* Normal left-click activation of an item (after release without dragging). */
 static void dock_activate_item(Dock *dock, WdDockItem *it) {
     if (!it) return;
-    if (it->source == WD_ITEM_DIVIDER || it->source == WD_ITEM_WIDGET) return;
+    if (it->source == WD_ITEM_WIDGET) {
+        if (it->widget_kind == WD_WIDGET_TRASH) {
+            dock_open_trash();
+            dock_animate_launch(dock, it);
+        }
+        return;
+    }
+    if (it->source == WD_ITEM_DIVIDER) return;
     if (it->source == WD_ITEM_LAUNCHER) {
         if (it->launch_cmd && *it->launch_cmd)
             app_launch_command(it->launch_cmd);

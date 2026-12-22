@@ -307,6 +307,10 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
         break;
+    case WD_CTX_OPEN_TRASH:
+        dock_open_trash();
+        if (it) dock_animate_launch(d, it);
+        break;
     case WD_CTX_SETTINGS:
         /* Open the settings dialog on the dock's monitor. */
         if (g_settings) {

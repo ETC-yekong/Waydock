@@ -18,7 +18,7 @@ typedef enum {
     WD_ITEM_PINNED = 0,  /* a pinned launcher (may or may not be running) */
     WD_ITEM_RUNNING,     /* a running application (not necessarily pinned) */
     WD_ITEM_LAUNCHER,    /* custom launcher at the start of the dock */
-    WD_ITEM_WIDGET,      /* built-in dock component (clock/cpu/mem/battery) */
+    WD_ITEM_WIDGET,      /* built-in dock component (clock/cpu/.../battery/trash) */
     WD_ITEM_DIVIDER,     /* section separator between groups of items */
 } WdItemSource;
 
@@ -32,6 +32,7 @@ typedef enum {
     WD_WIDGET_NET,
     WD_WIDGET_UPTIME,
     WD_WIDGET_BATTERY,
+    WD_WIDGET_TRASH,
 } WdWidgetKind;
 
 /* A single entry shown on the dock (pinned app or running window). */
@@ -113,6 +114,9 @@ int dock_find_item_by_app_id(Dock *dock, const char *app_id);
  * apps and icons. `output` may be NULL to use the compositor default. */
 bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
                  WdToplevelState *toplevels, WdOutput *output);
+
+/* Open the desktop trash in the default file manager. */
+bool dock_open_trash(void);
 
 /* Destroy the dock and free resources. */
 void dock_destroy(Dock *dock);

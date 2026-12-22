@@ -181,6 +181,7 @@ static const char *widget_label_from_entry(const char *entry) {
     if (!strcmp(type, "net")) return "网络";
     if (!strcmp(type, "uptime")) return "运行时间";
     if (!strcmp(type, "battery")) return "电池";
+    if (!strcmp(type, "trash")) return "回收站";
     return type;
 }
 
@@ -864,14 +865,15 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_ICON_PACK, x, 280, 200, 34);
         set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, 280, 110, 34);
     } else if (s->tab == TAB_WIDGETS) {
-        int rw = (cw - 3 * 8) / 4;
-        const int wbtns[8] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+        int rw = (cw - 4 * 8) / 5;
+        const int wbtns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
                                WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
                                WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                               WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT };
-        for (int i = 0; i < 8; i++)
+                               WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
+                               WD_SK_BTN_W_TRASH };
+        for (int i = 0; i < 9; i++)
             set_widget(s, (WdSettingWidgetKind)wbtns[i],
-                       x + (i % 4) * (rw + 8), 116 + (i / 4) * 38, rw, 32);
+                       x + (i % 5) * (rw + 8), 116 + (i / 5) * 38, rw, 32);
         set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 204, 60, 26);
         set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 204, 60, 26);
         int wy = 236;
@@ -1496,13 +1498,14 @@ static void paint_beauty_page(WdSettings *s, cairo_t *cr) {
 static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 104);
     draw_section(cr, SETTINGS_CX, 108, "添加小组件");
-    const int btns[8] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+    const int btns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
                           WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
                           WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                          WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT };
-    const char *labels[8] = { "时钟", "日期", "CPU", "内存",
-                              "磁盘", "网络", "运行时间", "电池" };
-    for (int i = 0; i < 8; i++) {
+                          WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
+                          WD_SK_BTN_W_TRASH };
+    const char *labels[9] = { "时钟", "日期", "CPU", "内存", "磁盘",
+                              "网络", "运行时间", "电池", "回收站" };
+    for (int i = 0; i < 9; i++) {
         const WdSettingWidget *wd = &s->widgets[btns[i]];
         draw_button(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
                     s->hover == btns[i], true);
@@ -2485,10 +2488,11 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         case WD_SK_BTN_W_CLOCK: case WD_SK_BTN_W_DATE:
         case WD_SK_BTN_W_CPU: case WD_SK_BTN_W_MEM:
         case WD_SK_BTN_W_DISK: case WD_SK_BTN_W_NET:
-        case WD_SK_BTN_W_UPTIME: case WD_SK_BTN_W_BAT: {
-            static const char *types[8] = { "clock", "date",  "cpu", "mem",
+        case WD_SK_BTN_W_UPTIME: case WD_SK_BTN_W_BAT:
+        case WD_SK_BTN_W_TRASH: {
+            static const char *types[9] = { "clock", "date",  "cpu", "mem",
                                             "disk",  "net",   "uptime",
-                                            "battery" };
+                                            "battery", "trash" };
             int k = wd - WD_SK_BTN_W_CLOCK;
             char spec[64];
             snprintf(spec, sizeof(spec), "widget|%s", types[k]);

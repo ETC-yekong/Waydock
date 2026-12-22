@@ -72,6 +72,7 @@ typedef enum {
     WD_SK_BTN_W_NET,
     WD_SK_BTN_W_UPTIME,
     WD_SK_BTN_W_BAT,
+    WD_SK_BTN_W_TRASH,
     WD_SK_BTN_W_PREV,
     WD_SK_BTN_W_NEXT,
     WD_SK_BTN_DIV_ADD,

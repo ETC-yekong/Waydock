@@ -27,6 +27,7 @@ typedef enum {
     WD_CTX_DIV_ADD_BEFORE, /* insert a divider before the item */
     WD_CTX_DIV_ADD_AFTER,  /* insert a divider after the item */
     WD_CTX_DIV_ADD_END,    /* append a divider at the end of the dock */
+    WD_CTX_OPEN_TRASH,     /* open the desktop trash */
 } WdCtxAction;
 
 /* A single context-menu entry. */
