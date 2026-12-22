@@ -1,0 +1,48 @@
+# Maintainer: ETC-yekong <3117035748@qq.com>
+pkgname=waydock
+pkgver=0.0.8.dev
+pkgrel=1
+_appver=0.0.8-dev
+pkgdesc="Lightweight native Wayland dock (terminal-only, no desktop entry)"
+arch=('x86_64')
+url="https://github.com/ETC-yekong/Waydock"
+license=('MIT')
+depends=('wayland' 'cairo' 'glib2' 'librsvg' 'libxkbcommon' 'fontconfig')
+makedepends=('gcc' 'pkgconf' 'wayland')
+backup=('etc/waydock/waydock.conf')
+options=('!debug')
+source=("waydock-${_appver}.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/waydock-${_appver}"
+  mkdir -p gen
+  local proto
+  for proto in wlr-layer-shell-unstable-v1 \
+               wlr-foreign-toplevel-management-unstable-v1 \
+               xdg-output-unstable-v1 xdg-shell; do
+    wayland-scanner client-header "protocols/${proto}.xml" \
+      "gen/${proto}-client-protocol.h"
+    wayland-scanner private-code "protocols/${proto}.xml" \
+      "gen/${proto}-protocol.c"
+  done
+  gcc -std=gnu11 ${CFLAGS:--O2 -Wall -Wextra} \
+    -DWAYDOCK_VERSION="\"${_appver}\"" -Igen -Isrc \
+    $(pkg-config --cflags wayland-client cairo glib-2.0 librsvg-2.0 \
+      xkbcommon fontconfig) \
+    src/*.c gen/*-protocol.c \
+    $(pkg-config --libs wayland-client cairo glib-2.0 librsvg-2.0 \
+      xkbcommon fontconfig) \
+    ${LDFLAGS:-} -lm -o waydock
+}
+
+package() {
+  cd "${srcdir}/waydock-${_appver}"
+  install -Dm755 waydock "${pkgdir}/usr/bin/waydock"
+  install -Dm644 packaging/waydock.conf \
+    "${pkgdir}/etc/waydock/waydock.conf"
+  install -Dm644 README.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/doc/${pkgname}/LICENSE"
+  install -Dm644 packaging/INSTALL.md \
+    "${pkgdir}/usr/share/doc/${pkgname}/INSTALL.md"
+}

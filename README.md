@@ -34,9 +34,12 @@ Waydock 是一个**原生 Wayland 停靠栏（Dock）**，轻量、简洁、可�
 - `cairo`
 - `glib2`
 - `librsvg`
+- `libxkbcommon`
+- `fontconfig`
 
 ```bash
-sudo pacman -S --needed gcc cmake ninja wayland wayland-protocols cairo glib2 librsvg
+sudo pacman -S --needed gcc cmake ninja wayland wayland-protocols cairo glib2 \
+    librsvg libxkbcommon fontconfig
 ```
 
 ## 构建
@@ -53,6 +56,21 @@ sudo cmake --install build   # 安装到 /usr/local/bin
 waydock                # 使用默认配置
 waydock -c /path/to/waydock.conf   # 指定配置
 ```
+
+## 二进制包
+
+`packaging/` 目录提供打包脚本。安装包只提供终端命令 `waydock`，不包含桌面快捷方式或 `.desktop` 文件。
+
+- **Linux 通用二进制包**（x86_64）：运行 `./packaging/build-linux.sh`，生成
+  `dist/waydock-<version>-linux-x86_64.tar.gz`。解压后可直接运行 `./waydock`，
+  或按包内 `INSTALL.md` 安装到系统。
+- **Arch Linux 包**：运行 `./packaging/build-arch.sh`，生成
+  `dist/waydock-<pkgver>-1-x86_64.pkg.tar.zst`，使用
+  `sudo pacman -U dist/waydock-*.pkg.tar.zst` 安装。
+
+打包需要 `gcc`、`pkg-config`、`wayland`（含 `wayland-scanner`）和运行依赖库；
+Arch 包还需要 `makepkg`。Arch 打包脚本从当前已提交的源码（`HEAD`）构建，
+不会把本地的配置改动打进包里。
 
 ## 配置
 
