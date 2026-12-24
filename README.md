@@ -7,7 +7,7 @@
 <p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
 <p align="center">
-  <strong>当前版本：0.1.0-stable</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+  <strong>当前版本：0.1.0</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
 </p>
 
 ---
@@ -111,7 +111,7 @@ waydock
 - `/etc/waydock/waydock.conf`（默认配置）
 - `/usr/share/doc/waydock/`（README、INSTALL、LICENSE）
 
-Arch 的 `pkgver` 不允许包含连字符，因此包版本显示为 `0.1.0.stable-1`，程序运行时版本仍为 `waydock 0.1.0-stable`。
+程序版本为 `0.1.0`，Arch 包版本显示为 `0.1.0-1`。
 
 ### Linux 通用二进制包（x86_64）
 
