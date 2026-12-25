@@ -28,6 +28,9 @@ typedef enum {
     WD_CTX_DIV_ADD_AFTER,  /* insert a divider after the item */
     WD_CTX_DIV_ADD_END,    /* append a divider at the end of the dock */
     WD_CTX_OPEN_TRASH,     /* open the desktop trash */
+    WD_CTX_DOCK_EDIT,      /* toggle dock edit mode */
+    WD_CTX_ITEM_REMOVE,    /* remove this layout item (widget/launcher/...) */
+    WD_CTX_ADD_WIDGET,     /* open settings on the widgets page */
 } WdCtxAction;
 
 /* A single context-menu entry. */

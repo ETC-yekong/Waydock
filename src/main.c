@@ -130,16 +130,57 @@ static void mkdir_parents(const char *path) {
 
 static void cfg_persist(WaydockConfig *cfg) {
     const char *path = g_config_path;
-    if (!path) {
-        /* No config file existed at startup (defaults were used): write to
-         * the XDG default location and start watching it from now on. */
+    /* If there is no config file yet, or the current one is read-only (e.g.
+     * /etc/waydock/waydock.conf installed by a package), changes must be
+     * written to the user's XDG config instead of silently failing. Otherwise
+     * settings appear to work for the session but are gone after a restart. */
+    bool need_user_path = (path == NULL);
+    if (path) {
+        if (access(path, W_OK) != 0) {
+            if (access(path, F_OK) == 0) {
+                need_user_path = true;
+            } else {
+                /* File does not exist yet: the parent directory must be
+                 * writable for creation. */
+                char dir[1024];
+                snprintf(dir, sizeof(dir), "%s", path);
+                char *slash = strrchr(dir, '/');
+                if (slash) {
+                    if (slash == dir) dir[1] = '\0';
+                    else *slash = '\0';
+                    if (access(dir, W_OK) != 0) need_user_path = true;
+                }
+            }
+        }
+    }
+    if (need_user_path) {
         snprintf(g_cfg_path_buf, sizeof(g_cfg_path_buf), "%s",
                  config_default_write_path());
         path = g_cfg_path_buf;
     }
     mkdir_parents(path);
     if (config_save(cfg, path) != 0) {
-        fprintf(stderr, "waydock: failed to write config to %s\n", path);
+        /* Last resort: if a non-default target failed (permissions, read-only
+         * filesystem, ...), try the user's XDG config once. */
+        const char *user_path = config_default_write_path();
+        if (strcmp(path, user_path) != 0) {
+            snprintf(g_cfg_path_buf, sizeof(g_cfg_path_buf), "%s", user_path);
+            path = g_cfg_path_buf;
+            mkdir_parents(path);
+            if (config_save(cfg, path) == 0) {
+                if (g_config_path != path) {
+                    g_config_path = g_cfg_path_buf;
+                    if (g_settings)
+                        settings_set_config_path(g_settings, g_config_path);
+                }
+                cfg_update_mtime();
+            } else {
+                fprintf(stderr, "waydock: failed to write config to %s\n",
+                        path);
+            }
+        } else {
+            fprintf(stderr, "waydock: failed to write config to %s\n", path);
+        }
         return;
     }
     if (g_config_path != path) {
@@ -307,6 +348,26 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         }
         if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
         break;
+    case WD_CTX_DOCK_EDIT:
+        dock_toggle_edit_mode(d);
+        break;
+    case WD_CTX_ITEM_REMOVE:
+        if (it && it->layout_index >= 0) {
+            config_layout_remove_at(g_cfg, it->layout_index);
+            cfg_persist(g_cfg);
+            for (int i = 0; i < g_dock_count; i++) {
+                dock_rebuild_items(&g_docks[i]);
+                g_docks[i].dirty = true;
+            }
+            if (g_settings) settings_refresh_cfg(g_settings, g_cfg);
+        }
+        break;
+    case WD_CTX_ADD_WIDGET:
+        if (g_settings) {
+            menu_hide(g_menu);
+            settings_open_widgets(g_settings, d->output);
+        }
+        break;
     case WD_CTX_OPEN_TRASH:
         dock_open_trash();
         if (it) dock_animate_launch(d, it);
@@ -402,6 +463,15 @@ static void pointer_leave(void *data, struct wl_pointer *pointer,
     } else if (g_pointer_target == 2) {
         menu_handle_leave(g_menu);
     } else if (g_pointer_target == 1 && g_dock) {
+        /* During a drag keep routing pointer events to the dock even if the
+         * pointer leaves the surface (drag-out-to-remove). The button release
+         * ends the drag. */
+        if (g_dock->item_dragging) {
+            g_dock->wl->pointer_inside_dock = false;
+            g_dock->has_pointer = false;
+            g_dock->hover_index = -1;
+            return;
+        }
         g_dock->wl->pointer_inside_dock = false;
         g_dock->has_pointer = false;
         dock_handle_leave(g_dock);

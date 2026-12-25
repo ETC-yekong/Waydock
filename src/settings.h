@@ -260,6 +260,8 @@ void settings_destroy(WdSettings *s);
 
 /* Open the dialog centered on `output` (NULL = focused/default). */
 void settings_open(WdSettings *s, WdOutput *output);
+/* Open the dialog on the widgets/components page. */
+void settings_open_widgets(WdSettings *s, WdOutput *output);
 void settings_close(WdSettings *s);
 bool settings_is_open(const WdSettings *s);
 

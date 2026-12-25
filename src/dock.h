@@ -93,7 +93,15 @@ typedef struct {
     int press_x, press_y;   /* press position (surface coords) */
     int drag_index;         /* item being dragged, -1 = none */
     bool item_dragging;     /* drag threshold passed */
+    bool drag_moved;        /* drag actually changed the order */
+    int drag_x, drag_y;     /* current pointer position while dragging */
+    int drag_grab_dx, drag_grab_dy; /* cursor offset inside dragged item */
     bool layout_dirty;      /* layout changed by drag; main persists it */
+
+    /* macOS-style dock editing: jiggling icons with a minus badge and
+     * drag-reorder / removal. Toggled from the dock context menu. */
+    bool edit_mode;
+    uint64_t edit_start_ms;
 
     /* Visible dock strip inside the surface. The surface may include extra
      * transparent headroom (on the side facing the screen interior) so hover
@@ -155,5 +163,8 @@ bool dock_tick(Dock *dock);
 
 /* Trigger the launch bounce animation on an item. */
 void dock_animate_launch(Dock *dock, WdDockItem *it);
+
+/* Toggle the macOS-style dock edit mode (jiggle + remove badges). */
+void dock_toggle_edit_mode(Dock *dock);
 
 #endif

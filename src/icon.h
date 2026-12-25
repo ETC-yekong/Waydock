@@ -15,7 +15,12 @@ typedef struct {
 
 typedef struct {
     char *theme;        /* resolved theme name (owned) */
-    char *base_dir;     /* base icon theme directory (owned) */
+    char *base_dir;     /* first base icon theme directory (owned) */
+    /* All candidate base icon directories (home, XDG dirs, Flatpak
+     * exports). Flatpak installs its icons into a separate hicolor tree, so
+     * a single base directory is not enough to resolve flatpak app icons. */
+    char **base_dirs;
+    int n_base_dirs;
 } WdIconTheme;
 
 /* Resolve the effective icon theme: config->icon_theme if set, else the

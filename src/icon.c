@@ -72,6 +72,13 @@ static bool theme_dir_exists(const char *dir, const char *name) {
     return ok;
 }
 
+static void add_icon_base_dir(char **dirs, int *n, int cap, const char *path) {
+    if (!path || !*path || !dirs || *n >= cap) return;
+    for (int i = 0; i < *n; i++)
+        if (!strcmp(dirs[i], path)) return;
+    dirs[(*n)++] = g_strdup(path);
+}
+
 WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
     WdIconTheme t = {0};
 
@@ -84,24 +91,49 @@ WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
     /* Search base dirs. */
     const char *xdg_home = getenv("XDG_DATA_HOME");
     const char *xdg_dirs = getenv("XDG_DATA_DIRS");
+    const char *home = getenv("HOME");
 
-    char *home_icons = NULL;
+    char **icon_dirs = g_new0(char *, 48);
+    int ndirs = 0;
+
+    /* User icons first ($XDG_DATA_HOME/icons or ~/.local/share/icons). */
     if (xdg_home && *xdg_home) {
-        home_icons = g_build_filename(xdg_home, "icons", NULL);
-    } else {
-        const char *h = getenv("HOME");
-        if (h && *h) home_icons = g_build_filename(h, ".local/share/icons", NULL);
+        char *p = g_build_filename(xdg_home, "icons", NULL);
+        add_icon_base_dir(icon_dirs, &ndirs, 48, p);
+        g_free(p);
+    } else if (home && *home) {
+        char *p = g_build_filename(home, ".local", "share", "icons", NULL);
+        add_icon_base_dir(icon_dirs, &ndirs, 48, p);
+        g_free(p);
     }
 
+    /* Flatpak exports: flatpak apps install their icons into a separate
+     * hicolor tree. Add the per-user and system exports before the regular
+     * XDG data dirs so flatpak app icons resolve even when waydock is started
+     * from the compositor without Flatpak's environment variables. */
+    if (xdg_home && *xdg_home) {
+        char *p = g_build_filename(xdg_home, "flatpak", "exports", "share",
+                                   "icons", NULL);
+        add_icon_base_dir(icon_dirs, &ndirs, 48, p);
+        g_free(p);
+    }
+    if (home && *home) {
+        char *p = g_build_filename(home, ".local", "share", "flatpak",
+                                   "exports", "share", "icons", NULL);
+        add_icon_base_dir(icon_dirs, &ndirs, 48, p);
+        g_free(p);
+    }
+    add_icon_base_dir(icon_dirs, &ndirs, 48,
+                      "/var/lib/flatpak/exports/share/icons");
+
+    /* $XDG_DATA_DIRS/icons. */
     const char *dirs = (xdg_dirs && *xdg_dirs) ? xdg_dirs : "/usr/local/share:/usr/share";
     char **parts = g_strsplit(dirs, ":", -1);
-    /* Put $XDG_DATA_HOME/icons (or ~/.local/share/icons) first. */
-    char **icon_dirs = g_new0(char *, 17);
-    int ndirs = 0;
-    if (home_icons) icon_dirs[ndirs++] = home_icons, home_icons = NULL;
-    for (int i = 0; parts[i] && ndirs < 15; i++) {
+    for (int i = 0; parts[i]; i++) {
         if (*parts[i] == '\0') continue;
-        icon_dirs[ndirs++] = g_build_filename(parts[i], "icons", NULL);
+        char *p = g_build_filename(parts[i], "icons", NULL);
+        add_icon_base_dir(icon_dirs, &ndirs, 48, p);
+        g_free(p);
     }
 
     /* Choose the first base dir that contains the theme. */
@@ -133,10 +165,15 @@ WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
         }
     }
 
+    /* Keep the complete list so icon_load can search every tree, not only
+     * the one holding the requested theme. */
+    t.n_base_dirs = ndirs;
+    t.base_dirs = ndirs > 0 ? g_new0(char *, (size_t)ndirs) : NULL;
+    for (int i = 0; i < ndirs; i++) t.base_dirs[i] = g_strdup(icon_dirs[i]);
+
     g_strfreev(parts);
     for (int i = 0; i < ndirs; i++) g_free(icon_dirs[i]);
     g_free(icon_dirs);
-    g_free(home_icons);
     g_free(sys);
     return t;
 }
@@ -144,8 +181,12 @@ WdIconTheme icon_theme_resolve(const WaydockConfig *cfg) {
 void icon_theme_free(WdIconTheme *theme) {
     g_free(theme->theme);
     g_free(theme->base_dir);
+    for (int i = 0; i < theme->n_base_dirs; i++) g_free(theme->base_dirs[i]);
+    g_free(theme->base_dirs);
     theme->theme = NULL;
     theme->base_dir = NULL;
+    theme->base_dirs = NULL;
+    theme->n_base_dirs = 0;
 }
 
 /* ---------------- icon lookup ---------------- */
@@ -492,7 +533,8 @@ static char *lookup_icon_in_pack(const char *packdir, const char *name) {
 
 cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
                            const char *name, int size) {
-    if (!theme || !theme->base_dir || !name || !*name) return NULL;
+    if (!theme || !name || !*name) return NULL;
+    if (!theme->base_dir && theme->n_base_dirs <= 0) return NULL;
 
     /* A user-selected icon pack overrides the system theme. */
     if (cfg->icon_pack && *cfg->icon_pack) {
@@ -506,12 +548,32 @@ cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
 
     /* Look up the icon at the requested (already scale-adjusted) size so a
      * sufficiently large variant is chosen instead of a small one being
-     * stretched. */
-    char *file = lookup_icon_file(theme->base_dir, theme->theme, name, cfg, size, 0);
-    if (!file) return NULL;
-    cairo_surface_t *s = icon_load_path(file, size);
-    g_free(file);
-    return s;
+     * stretched. Search every base directory (Flatpak exports have their own
+     * hicolor tree), trying the configured theme and then hicolor in each. */
+    int n = theme->n_base_dirs;
+    for (int i = 0; i < n; i++) {
+        const char *dir = theme->base_dirs[i];
+        char *file = NULL;
+        if (theme->theme && theme_dir_exists(dir, theme->theme))
+            file = lookup_icon_file(dir, theme->theme, name, cfg, size, 0);
+        if (!file && (!theme->theme || strcmp(theme->theme, "hicolor") != 0) &&
+            theme_dir_exists(dir, "hicolor"))
+            file = lookup_icon_file(dir, "hicolor", name, cfg, size, 0);
+        if (file) {
+            cairo_surface_t *s = icon_load_path(file, size);
+            g_free(file);
+            return s;
+        }
+    }
+    if (n == 0 && theme->base_dir) {
+        char *file = lookup_icon_file(theme->base_dir, theme->theme, name, cfg,
+                                      size, 0);
+        if (!file) return NULL;
+        cairo_surface_t *s = icon_load_path(file, size);
+        g_free(file);
+        return s;
+    }
+    return NULL;
 }
 
 cairo_surface_t *icon_load_or_fallback(const WdIconTheme *theme,

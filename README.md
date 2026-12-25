@@ -7,7 +7,7 @@
 <p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
 <p align="center">
-  <strong>当前版本：0.1.0</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+  <strong>当前版本：0.1.1-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
 </p>
 
 ---
@@ -37,13 +37,18 @@ Waydock 是一个用 C 编写的原生 Wayland Dock，通过 `wlr-layer-shell` �
 - 同一应用有多个窗口时，点击图标弹出窗口选择菜单
 - 窗口数量角标（1 个为圆点，2/3/4+ 为数字）
 - 右键应用可启动、关闭所有窗口、固定/取消固定、设置或退出
+- 兼容 Flatpak 应用与 Flatpak 软件商店的桌面条目和图标
 - 原生 Wayland 应用，不通过 XWayland 运行；仅支持 Wayland 会话
 
 ### 布局、分区与组件
 
+- **编辑 Dock**：右键 Dock 空白处开启编辑模式，图标轻微晃动并显示红色移除按钮，点击即可移除
+- 拖动图标时显示目标位置与悬浮图标，松手完成排序；把图标拖出 Dock 可移除（macOS 风格）
+- 悬停图标显示应用 / 启动项 / 组件名称（水平 Dock）
 - 直接在 Dock 上拖动图标调整顺序，拖动分隔线调整分区
 - 右键分隔线可删除；右键图标/启动器/组件可在左侧或右侧添加分隔线
-- 右键 Dock 空白处可在末尾添加分隔线、打开设置或退出
+- 右键组件、启动器可「从 Dock 移除」
+- 右键 Dock 空白处可在末尾添加分隔线、打开设置或退出；「添加小组件…」直接打开设置的组件页
 - 内置 9 个小组件，每秒自动刷新
 - 回收站组件使用 macOS 风格的垃圾桶图标：空桶/满桶状态自动切换，左键或右键菜单可打开系统回收站
 
@@ -111,7 +116,7 @@ waydock
 - `/etc/waydock/waydock.conf`（默认配置）
 - `/usr/share/doc/waydock/`（README、INSTALL、LICENSE）
 
-程序版本为 `0.1.0`，Arch 包版本显示为 `0.1.0-1`。
+程序版本为 `0.1.1-dev`。
 
 ### Linux 通用二进制包（x86_64）
 

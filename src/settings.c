@@ -2303,6 +2303,16 @@ void settings_close(WdSettings *s) {
     s->dirty = false;
 }
 
+void settings_open_widgets(WdSettings *s, WdOutput *output) {
+    if (!s->visible) settings_open(s, output);
+    if (!s->visible) return;
+    s->tab = TAB_WIDGETS;
+    s->widget_page = 0;
+    s->hover = -1;
+    s->status[0] = '\0';
+    settings_render(s);
+}
+
 bool settings_is_open(const WdSettings *s) { return s->visible; }
 
 /* ---------------- input ---------------- */

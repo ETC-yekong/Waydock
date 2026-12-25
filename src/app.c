@@ -18,21 +18,54 @@ static const char *const data_dirs_hint[] = {
 static char *build_data_dir_list(void) {
     const char *xdg_home = getenv("XDG_DATA_HOME");
     const char *xdg_dirs = getenv("XDG_DATA_DIRS");
+    const char *home = getenv("HOME");
     char *dirs = NULL;
 
     if (xdg_home && *xdg_home) {
         dirs = g_strdup(xdg_home);
-    } else {
-        const char *home = getenv("HOME");
-        if (home && *home) dirs = g_strdup_printf("%s/.local/share", home);
+    } else if (home && *home) {
+        dirs = g_strdup_printf("%s/.local/share", home);
+    }
+
+    /* Flatpak exports .desktop files into its own prefix, which is only in
+     * XDG_DATA_DIRS when the session sourced flatpak's profile script. Add
+     * the user and system export prefixes explicitly so Flatpak applications
+     * and Flatpak software stores resolve here as well. */
+    char *fp_user = NULL;
+    if (xdg_home && *xdg_home) {
+        fp_user = g_build_filename(xdg_home, "flatpak", "exports", "share",
+                                   NULL);
+    } else if (home && *home) {
+        fp_user = g_build_filename(home, ".local", "share", "flatpak",
+                                   "exports", "share", NULL);
+    }
+    if (fp_user) {
+        char *joined = dirs ? g_strdup_printf("%s:%s", dirs, fp_user)
+                            : g_strdup(fp_user);
+        g_free(dirs);
+        dirs = joined;
+        g_free(fp_user);
+    }
+    {
+        const char *sys = "/var/lib/flatpak/exports/share";
+        if (!dirs || !strstr(dirs, sys)) {
+            char *joined = dirs ? g_strdup_printf("%s:%s", dirs, sys)
+                                : g_strdup(sys);
+            g_free(dirs);
+            dirs = joined;
+        }
     }
 
     if (xdg_dirs && *xdg_dirs) {
-        char *joined = dirs ? g_strdup_printf("%s:%s", dirs, xdg_dirs) : g_strdup(xdg_dirs);
+        char *joined = dirs ? g_strdup_printf("%s:%s", dirs, xdg_dirs)
+                            : g_strdup(xdg_dirs);
         g_free(dirs);
         dirs = joined;
     } else {
-        char *joined = dirs ? g_strdup_printf("%s:/usr/local/share:/usr/share", dirs) : g_strdup("/usr/local/share:/usr/share");
+        char *joined = dirs
+                           ? g_strdup_printf("%s:/usr/local/share:/usr/share",
+                                             dirs)
+                           : g_strdup("/usr/local/share:/usr/share");
         g_free(dirs);
         dirs = joined;
     }

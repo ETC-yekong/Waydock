@@ -1210,6 +1210,176 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     cairo_restore(cr);
 }
 
+static const char *widget_kind_label(int kind) {
+    switch (kind) {
+    case WD_WIDGET_CLOCK:   return "时钟";
+    case WD_WIDGET_DATE:    return "日期";
+    case WD_WIDGET_CPU:     return "CPU";
+    case WD_WIDGET_MEM:     return "内存";
+    case WD_WIDGET_DISK:    return "磁盘";
+    case WD_WIDGET_NET:     return "网络";
+    case WD_WIDGET_UPTIME:  return "运行时间";
+    case WD_WIDGET_BATTERY: return "电池";
+    case WD_WIDGET_TRASH:   return "回收站";
+    default:                return "小组件";
+    }
+}
+
+static const char *dock_item_label(const WdDockItem *it) {
+    if (!it) return NULL;
+    if (it->source == WD_ITEM_LAUNCHER)
+        return it->launcher_name ? it->launcher_name : it->launch_cmd;
+    if (it->source == WD_ITEM_WIDGET)
+        return widget_kind_label(it->widget_kind);
+    if (it->app && it->app->name && *it->app->name) return it->app->name;
+    return item_match_id(it);
+}
+
+/* Items that can be removed from the dock (backed by a [layout] entry). */
+static bool dock_item_removable(const WdDockItem *it) {
+    return it && it->layout_index >= 0 &&
+           it->source != WD_ITEM_DIVIDER && it->source != WD_ITEM_RUNNING;
+}
+
+static void dock_remove_badge_center(const WdDockItem *it, double *cx,
+                                     double *cy) {
+    *cx = it->x + 5.0;
+    *cy = it->y + 5.0;
+}
+
+static bool dock_edit_badge_hit(const Dock *dock, const WdDockItem *it, int x,
+                                int y) {
+    if (!dock->edit_mode || !dock_item_removable(it)) return false;
+    double cx, cy;
+    dock_remove_badge_center(it, &cx, &cy);
+    double dx = x - cx, dy = y - cy;
+    return dx * dx + dy * dy <= 13.0 * 13.0;
+}
+
+/* Paint the glyph/content of one item (divider, widget, icon, placeholder). */
+static void dock_paint_item_glyph(Dock *dock, cairo_t *cr,
+                                  const WdDockItem *it, int scale) {
+    WaydockConfig *cfg = dock->cfg;
+    double x = it->x, y = it->y, w = it->w, h = it->h;
+    double cx = x + w / 2.0, cy = y + h / 2.0;
+    if (it->source == WD_ITEM_DIVIDER) {
+        bool horiz = (cfg->position == WD_POS_BOTTOM ||
+                      cfg->position == WD_POS_TOP);
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.30);
+        cairo_set_line_width(cr, 1.5);
+        if (horiz) {
+            cairo_move_to(cr, cx + 0.5, cy - h * 0.35);
+            cairo_line_to(cr, cx + 0.5, cy + h * 0.35);
+        } else {
+            cairo_move_to(cr, cx - w * 0.35, cy + 0.5);
+            cairo_line_to(cr, cx + w * 0.35, cy + 0.5);
+        }
+        cairo_stroke(cr);
+        cairo_restore(cr);
+        return;
+    }
+    if (it->source == WD_ITEM_WIDGET) {
+        dock_paint_widget(cr, it);
+        return;
+    }
+    if (it->icon) {
+        cairo_save(cr);
+        cairo_translate(cr, it->x, it->y);
+        cairo_scale(cr, 1.0 / scale, 1.0 / scale);
+        cairo_set_source_surface(cr, it->icon, 0, 0);
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
+        cairo_paint(cr);
+        cairo_restore(cr);
+        return;
+    }
+    /* No icon available: neutral placeholder with the first letter. */
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, 0.45, 0.5, 0.6, 0.9);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, it->w / 2.0 - 4, 0, 2 * M_PI);
+    cairo_fill(cr);
+    const char *label = it->launcher_name ? it->launcher_name
+                                          : item_match_id(it);
+    char ch[2] = {0, 0};
+    if (label && *label) ch[0] = (char)g_ascii_toupper(label[0]);
+    if (!ch[0]) ch[0] = '?';
+    cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
+    cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
+                           CAIRO_FONT_WEIGHT_BOLD);
+    cairo_set_font_size(cr, it->w * 0.55);
+    cairo_text_extents_t te;
+    cairo_text_extents(cr, ch, &te);
+    cairo_move_to(cr, cx - te.width / 2 - te.x_bearing,
+                  cy - te.height / 2 - te.y_bearing);
+    cairo_show_text(cr, ch);
+    cairo_restore(cr);
+}
+
+static void dock_paint_edit_badge(cairo_t *cr, const WdDockItem *it) {
+    double cx, cy;
+    dock_remove_badge_center(it, &cx, &cy);
+    cairo_save(cr);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, 8.5, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 0, 0, 0, 0.35);
+    cairo_fill(cr);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, 7.5, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, 1.0, 0.27, 0.23, 1.0);
+    cairo_fill(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.95);
+    cairo_set_line_width(cr, 2.0);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_move_to(cr, cx - 3.5, cy);
+    cairo_line_to(cr, cx + 3.5, cy);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+/* Small pill widget used for tooltips and the edit-mode hint. */
+static void dock_paint_pill(cairo_t *cr, double cx, double cy,
+                            const char *text) {
+    if (!text || !*text) return;
+    text_set_font(cr, 12.0, 0);
+    double tw = text_width(12.0, text);
+    double pw = tw + 18.0, ph = 22.0;
+    double px = cx - pw / 2.0, py = cy - ph / 2.0;
+    double maxw = 0;
+    (void)maxw;
+    dock_icon_round_rect(cr, px, py, pw, ph, ph / 2.0);
+    cairo_set_source_rgba(cr, 0.07, 0.08, 0.11, 0.92);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, 0.96, 0.97, 1.0, 1.0);
+    text_draw(cr, px + 9.0, py + ph / 2.0 + 4.5, text);
+}
+
+static bool dock_drag_outside(const Dock *dock, int x, int y) {
+    if (!dock || !dock->item_dragging) return false;
+    int icon = dock->cfg->icon_size;
+    int m = icon / 2 + 4;
+    switch (dock->cfg->position) {
+    case WD_POS_BOTTOM: return y < -m;
+    case WD_POS_TOP:    return y > dock->height + m;
+    case WD_POS_LEFT:   return x > dock->width + m;
+    case WD_POS_RIGHT:  return x < -m;
+    }
+    return false;
+}
+
+static void dock_paint_placeholder(cairo_t *cr, const WdDockItem *it) {
+    dock_icon_round_rect(cr, it->x - 2, it->y - 2, it->w + 4, it->h + 4, 11);
+    cairo_set_source_rgba(cr, 0.35, 0.62, 1.0, 0.12);
+    cairo_fill_preserve(cr);
+    cairo_set_source_rgba(cr, 0.45, 0.70, 1.0, 0.60);
+    cairo_set_line_width(cr, 1.5);
+    cairo_stroke(cr);
+}
+
 static void dock_paint(Dock *dock, cairo_t *cr) {
     WaydockConfig *cfg = dock->cfg;
 
@@ -1227,32 +1397,22 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
     dock_paint_background(dock, cr, dock->strip_w, dock->strip_h);
     cairo_restore(cr);
 
-    /* icons */
+    bool horiz = (cfg->position == WD_POS_BOTTOM || cfg->position == WD_POS_TOP);
     int scale = dock_scale(dock);
     uint64_t now = dock_now_ms();
+
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
 
-        if (it->source == WD_ITEM_DIVIDER) {
-            bool horiz = (cfg->position == WD_POS_BOTTOM ||
-                          cfg->position == WD_POS_TOP);
-            double cx = it->x + it->w / 2.0, cy = it->y + it->h / 2.0;
-            cairo_save(cr);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.30);
-            cairo_set_line_width(cr, 1.5);
-            if (horiz) {
-                cairo_move_to(cr, cx + 0.5, cy - it->h * 0.35);
-                cairo_line_to(cr, cx + 0.5, cy + it->h * 0.35);
-            } else {
-                cairo_move_to(cr, cx - it->w * 0.35, cy + 0.5);
-                cairo_line_to(cr, cx + it->w * 0.35, cy + 0.5);
-            }
-            cairo_stroke(cr);
-            cairo_restore(cr);
+        /* The dragged item is drawn as a floating overlay below; leave a
+         * highlighted drop slot at its target position. */
+        if (dock->item_dragging && i == dock->drag_index) {
+            dock_paint_placeholder(cr, it);
             continue;
         }
 
-        bool hovered = (i == dock->hover_index) && dock->has_pointer;
+        bool hovered = !dock->edit_mode && i == dock->hover_index &&
+                       dock->has_pointer;
         double as = (cfg->animations && it->anim_scale > 0.001)
                         ? it->anim_scale
                         : 1.0;
@@ -1262,7 +1422,13 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
         /* Hover magnification + launch bounce, pivoting around the icon. */
         cairo_save(cr);
         double cx = it->x + it->w / 2.0, cy = it->y + it->h / 2.0;
+        double jiggle = 0.0;
+        if (dock->edit_mode && it->source != WD_ITEM_DIVIDER) {
+            double t = (double)(now - dock->edit_start_ms) / 1000.0;
+            jiggle = sin(t * 7.0 + i * 0.9) * 0.028;
+        }
         cairo_translate(cr, cx + bx, cy + by);
+        if (jiggle != 0.0) cairo_rotate(cr, jiggle);
         cairo_scale(cr, as, as);
         cairo_translate(cr, -cx, -cy);
 
@@ -1276,48 +1442,11 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
             cairo_restore(cr);
         }
 
-        if (it->source == WD_ITEM_WIDGET) {
-            dock_paint_widget(cr, it);
-        } else if (it->icon) {
-            /* The icon surface is rendered at `icon_size * scale`, so scale it
-             * down to the logical size for a crisp result. */
-            cairo_save(cr);
-            cairo_translate(cr, it->x, it->y);
-            cairo_scale(cr, 1.0 / scale, 1.0 / scale);
-            cairo_set_source_surface(cr, it->icon, 0, 0);
-            cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BILINEAR);
-            cairo_paint(cr);
-            cairo_restore(cr);
-        } else {
-            /* No icon available: draw a neutral placeholder with the first
-             * letter of the app id, so the running app is still visible and
-             * the layout stays stable. */
-            cairo_save(cr);
-            cairo_set_source_rgba(cr, 0.45, 0.5, 0.6, 0.9);
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, cx, cy, it->w / 2.0 - 4, 0, 2 * M_PI);
-            cairo_fill(cr);
-
-            const char *label = it->launcher_name ? it->launcher_name
-                                                  : item_match_id(it);
-            char ch[2] = {0, 0};
-            if (label && *label) ch[0] = (char)g_ascii_toupper(label[0]);
-            if (!ch[0]) ch[0] = '?';
-            cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
-            cairo_select_font_face(cr, "sans", CAIRO_FONT_SLANT_NORMAL,
-                                   CAIRO_FONT_WEIGHT_BOLD);
-            cairo_set_font_size(cr, it->w * 0.55);
-            cairo_text_extents_t te;
-            cairo_text_extents(cr, ch, &te);
-            cairo_move_to(cr, cx - te.width / 2 - te.x_bearing,
-                          cy - te.height / 2 - te.y_bearing);
-            cairo_show_text(cr, ch);
-            cairo_restore(cr);
-        }
+        dock_paint_item_glyph(dock, cr, it, scale);
         cairo_restore(cr); /* end animation transform */
 
         /* Window-count badge (replaces the old single running dot). */
-        if (it->running && cfg->show_window_count) {
+        if (it->running && cfg->show_window_count && !dock->edit_mode) {
             cairo_save(cr);
             cairo_set_source_rgba(cr, 0.5, 0.7, 1.0, 0.95);
             double badge_r = 8.0;
@@ -1357,6 +1486,103 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
                 cairo_show_text(cr, num);
             }
             cairo_restore(cr);
+        }
+
+        if (dock->edit_mode && dock_item_removable(it))
+            dock_paint_edit_badge(cr, it);
+    }
+
+    /* Floating dragged item following the pointer. */
+    if (dock->item_dragging && dock->drag_index >= 0 &&
+        dock->drag_index < dock->item_count) {
+        WdDockItem tmp = dock->items[dock->drag_index];
+        int lift = 6;
+        if (horiz) {
+            tmp.x = dock->drag_x - dock->drag_grab_dx;
+            tmp.y = tmp.y + (cfg->position == WD_POS_BOTTOM ? -lift : lift);
+        } else {
+            tmp.y = dock->drag_y - dock->drag_grab_dy;
+            tmp.x = tmp.x + (cfg->position == WD_POS_LEFT ? lift : -lift);
+        }
+        bool out = dock_drag_outside(dock, dock->drag_x, dock->drag_y);
+        double ocx = tmp.x + tmp.w / 2.0, ocy = tmp.y + tmp.h / 2.0;
+
+        cairo_save(cr);
+        cairo_translate(cr, ocx, ocy);
+        cairo_scale(cr, 1.0, 0.28);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, 0, 0, tmp.w * 0.55, 0, 2 * M_PI);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
+        cairo_fill(cr);
+        cairo_restore(cr);
+
+        cairo_save(cr);
+        if (out) cairo_push_group(cr);
+        cairo_translate(cr, ocx, ocy);
+        cairo_scale(cr, 1.08, 1.08);
+        cairo_translate(cr, -ocx, -ocy);
+        dock_paint_item_glyph(dock, cr, &tmp, scale);
+        if (out) {
+            cairo_pop_group_to_source(cr);
+            cairo_paint_with_alpha(cr, 0.5);
+        }
+        cairo_restore(cr);
+
+        if (out) {
+            cairo_save(cr);
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, ocx, ocy, 12.0, 0, 2 * M_PI);
+            cairo_set_source_rgba(cr, 1.0, 0.27, 0.23, 0.95);
+            cairo_fill(cr);
+            cairo_set_source_rgba(cr, 1, 1, 1, 1);
+            cairo_set_line_width(cr, 2.2);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_move_to(cr, ocx - 4.5, ocy - 4.5);
+            cairo_line_to(cr, ocx + 4.5, ocy + 4.5);
+            cairo_move_to(cr, ocx + 4.5, ocy - 4.5);
+            cairo_line_to(cr, ocx - 4.5, ocy + 4.5);
+            cairo_stroke(cr);
+            cairo_restore(cr);
+        }
+    }
+
+    /* Tooltip for the hovered item (horizontal docks with animation
+     * headroom) and an edit-mode hint. */
+    if (horiz) {
+        int headroom = cfg->position == WD_POS_BOTTOM
+                           ? dock->strip_y
+                           : dock->height - (dock->strip_y + dock->strip_h);
+        if (headroom >= 24) {
+            double py = cfg->position == WD_POS_BOTTOM
+                            ? dock->strip_y - 14.0
+                            : dock->strip_y + dock->strip_h + 14.0;
+            if (dock->edit_mode && !dock->item_dragging) {
+                const char *hint = "编辑 Dock：拖动排序 · 点击 − 移除";
+                text_set_font(cr, 12.0, 0);
+                if (text_width(12.0, hint) + 18.0 <= dock->width - 8.0)
+                    dock_paint_pill(cr,
+                                    dock->strip_x + dock->strip_w / 2.0, py,
+                                    hint);
+            } else if (!dock->edit_mode && !dock->item_dragging &&
+                       dock->has_pointer && dock->hover_index >= 0 &&
+                       dock->hover_index < dock->item_count) {
+                const WdDockItem *hit = &dock->items[dock->hover_index];
+                const char *label = hit->source == WD_ITEM_DIVIDER
+                                        ? NULL
+                                        : dock_item_label(hit);
+                if (label && *label) {
+                    text_set_font(cr, 12.0, 0);
+                    double tw = text_width(12.0, label);
+                    double pw = tw + 18.0;
+                    if (pw > dock->width - 8.0) goto tooltip_done;
+                    double cx = hit->x + hit->w / 2.0;
+                    if (cx - pw / 2.0 < 4.0) cx = 4.0 + pw / 2.0;
+                    if (cx + pw / 2.0 > dock->width - 4.0)
+                        cx = dock->width - 4.0 - pw / 2.0;
+                    dock_paint_pill(cr, cx, py, label);
+                tooltip_done:;
+                }
+            }
         }
     }
 }
@@ -1496,6 +1722,8 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     /* Divider item: remove this section separator directly from the dock. */
     if (it->source == WD_ITEM_DIVIDER) {
         items[n++] = (WdCtxItem){"删除此分隔线", WD_CTX_DIV_DELETE, true};
+        if (dock->edit_mode)
+            items[n++] = (WdCtxItem){"完成编辑", WD_CTX_DOCK_EDIT, true};
         items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
         items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
         if (dock->menu->output != dock->output)
@@ -1509,12 +1737,16 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (it->source == WD_ITEM_WIDGET) {
         if (it->widget_kind == WD_WIDGET_TRASH)
             items[n++] = (WdCtxItem){"打开回收站", WD_CTX_OPEN_TRASH, true};
+        if (it->layout_index >= 0)
+            items[n++] = (WdCtxItem){"从 Dock 移除", WD_CTX_ITEM_REMOVE, true};
         if (it->layout_index >= 0) {
             items[n++] =
                 (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
             items[n++] =
                 (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
         }
+        if (dock->edit_mode)
+            items[n++] = (WdCtxItem){"完成编辑", WD_CTX_DOCK_EDIT, true};
         items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
         items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
         if (dock->menu->output != dock->output)
@@ -1527,12 +1759,16 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     /* Launcher items have a short menu (launch / settings / quit). */
     if (it->source == WD_ITEM_LAUNCHER) {
         items[n++] = (WdCtxItem){"启动", WD_CTX_LAUNCH, true};
+        if (it->layout_index >= 0)
+            items[n++] = (WdCtxItem){"从 Dock 移除", WD_CTX_ITEM_REMOVE, true};
         if (it->layout_index >= 0) {
             items[n++] =
                 (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
             items[n++] =
                 (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
         }
+        if (dock->edit_mode)
+            items[n++] = (WdCtxItem){"完成编辑", WD_CTX_DOCK_EDIT, true};
         items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
         items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
         if (dock->menu->output != dock->output)
@@ -1553,9 +1789,11 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (it->layout_index >= 0) {
         items[n++] =
             (WdCtxItem){"在左侧添加分隔线", WD_CTX_DIV_ADD_BEFORE, true};
-        items[n++] =
-            (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
+            items[n++] =
+                (WdCtxItem){"在右侧添加分隔线", WD_CTX_DIV_ADD_AFTER, true};
     }
+    if (dock->edit_mode)
+        items[n++] = (WdCtxItem){"完成编辑", WD_CTX_DOCK_EDIT, true};
     items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
     items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
 
@@ -1600,14 +1838,18 @@ static int dock_point_anchor(const Dock *dock, int sx, int sy) {
  * cookie is the Dock pointer so main.c can open settings for this output. */
 static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
     if (!dock->menu) return;
-    WdCtxItem items[3] = {
-        {"在末尾添加分隔线", WD_CTX_DIV_ADD_END, true},
-        {"设置", WD_CTX_SETTINGS, true},
-        {"退出 Waydock", WD_CTX_QUIT, true},
-    };
+    WdCtxItem items[6];
+    int n = 0;
+    items[n++] = dock->edit_mode
+                     ? (WdCtxItem){"完成编辑", WD_CTX_DOCK_EDIT, true}
+                     : (WdCtxItem){"编辑 Dock", WD_CTX_DOCK_EDIT, true};
+    items[n++] = (WdCtxItem){"添加小组件…", WD_CTX_ADD_WIDGET, true};
+    items[n++] = (WdCtxItem){"在末尾添加分隔线", WD_CTX_DIV_ADD_END, true};
+    items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
+    items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
     if (dock->menu->output != dock->output)
         dock->menu->output = dock->output;
-    menu_show_context(dock->menu, dock_point_anchor(dock, sx, sy), 0, items, 3,
+    menu_show_context(dock->menu, dock_point_anchor(dock, sx, sy), 0, items, n,
                       dock);
 }
 
@@ -1718,6 +1960,7 @@ static void dock_reorder_drag(Dock *dock, int x, int y) {
     }
     if (moved) {
         dock->drag_index = di;
+        dock->drag_moved = true;
         dock_layout(dock);
         dock->hover_index = -1;
         dock->dirty = true;
@@ -1765,6 +2008,20 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
             break;
         }
     }
+    /* Edit mode: clicking the red minus badge removes the item right away. */
+    if (button == BTN_LEFT && dock->edit_mode) {
+        for (int i = 0; i < dock->item_count; i++) {
+            WdDockItem *it = &dock->items[i];
+            if (!dock_edit_badge_hit(dock, it, x, y)) continue;
+            config_layout_remove_at(dock->cfg, it->layout_index);
+            dock->press_index = -1;
+            dock->item_dragging = false;
+            dock->drag_index = -1;
+            dock->layout_dirty = true;
+            dock->dirty = true;
+            return;
+        }
+    }
     if (button == BTN_RIGHT) {
         dock->press_index = -1;
         dock->item_dragging = false;
@@ -1782,22 +2039,37 @@ void dock_handle_click(Dock *dock, int x, int y, uint32_t button) {
     dock->press_x = x;
     dock->press_y = y;
     dock->drag_index = -1;
+    dock->drag_moved = false;
     dock->item_dragging = false;
 }
 
 void dock_handle_release(Dock *dock, int x, int y) {
-    (void)x;
-    (void)y;
     int idx = dock->press_index;
     dock->press_index = -1;
     if (dock->item_dragging) {
+        int di = dock->drag_index;
+        bool out = dock_drag_outside(dock, x, y);
         dock->item_dragging = false;
         dock->drag_index = -1;
         dock->dirty = true;
-        dock_commit_layout(dock);
+        if (out) {
+            if (di >= 0 && di < dock->item_count &&
+                dock->items[di].layout_index >= 0) {
+                /* macOS-style: drag an item far out of the dock to remove
+                 * it. Dynamic running apps have no layout entry; dropping
+                 * them outside just cancels the drag. */
+                config_layout_remove_at(dock->cfg,
+                                        dock->items[di].layout_index);
+                dock->layout_dirty = true;
+            }
+            dock->drag_moved = false;
+            return;
+        }
+        if (dock->drag_moved) dock_commit_layout(dock);
+        dock->drag_moved = false;
         return;
     }
-    if (idx >= 0 && idx < dock->item_count)
+    if (!dock->edit_mode && idx >= 0 && idx < dock->item_count)
         dock_activate_item(dock, &dock->items[idx]);
 }
 
@@ -1810,12 +2082,23 @@ void dock_handle_motion(Dock *dock, int x, int y) {
                 dock->drag_index = dock->press_index;
                 if (dock->drag_index >= dock->item_count)
                     dock->drag_index = dock->item_count - 1;
+                if (dock->drag_index >= 0) {
+                    WdDockItem *di = &dock->items[dock->drag_index];
+                    dock->drag_grab_dx = dock->press_x - di->x;
+                    dock->drag_grab_dy = dock->press_y - di->y;
+                }
+                dock->drag_x = x;
+                dock->drag_y = y;
+                dock->drag_moved = false;
                 dock->hover_index = -1;
                 dock->dirty = true;
             }
         }
         if (dock->item_dragging) {
+            dock->drag_x = x;
+            dock->drag_y = y;
             dock_reorder_drag(dock, x, y);
+            dock->dirty = true;
             return;
         }
     }
@@ -1858,6 +2141,18 @@ void dock_animate_launch(Dock *dock, WdDockItem *it) {
     dock->dirty = true;
 }
 
+void dock_toggle_edit_mode(Dock *dock) {
+    if (!dock) return;
+    dock->edit_mode = !dock->edit_mode;
+    dock->edit_start_ms = dock_now_ms();
+    dock->item_dragging = false;
+    dock->press_index = -1;
+    dock->drag_index = -1;
+    dock->drag_moved = false;
+    dock->hover_index = -1;
+    dock->dirty = true;
+}
+
 bool dock_tick(Dock *dock) {
     if (!dock || !dock->cfg) return false;
     uint64_t now = dock_now_ms();
@@ -1870,12 +2165,14 @@ bool dock_tick(Dock *dock) {
 
     bool changed = false;
     bool active = false;
+    if (dock->edit_mode) active = true; /* jiggle animation */
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
 
         /* Hover magnification: hovered icon grows, neighbours slightly. */
         double target = 1.0;
-        if (dock->cfg->animations && it->source != WD_ITEM_DIVIDER &&
+        if (!dock->edit_mode && dock->cfg->animations &&
+            it->source != WD_ITEM_DIVIDER &&
             dock->has_pointer && dock->hover_index >= 0) {
             int d = i - dock->hover_index;
             if (d < 0) d = -d;
