@@ -11,6 +11,7 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
 #include "xdg-output-unstable-v1-client-protocol.h"
+#include "xdg-shell-client-protocol.h"
 
 /* ---------------- globals ---------------- */
 
@@ -25,6 +26,16 @@ typedef struct {
 
 static WdOutputName output_names[32];
 static int output_name_count = 0;
+
+static void xdg_wm_base_ping(void *data, struct xdg_wm_base *wm_base,
+                             uint32_t serial) {
+    (void)data;
+    xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener xdg_wm_base_listener = {
+    .ping = xdg_wm_base_ping,
+};
 
 static void registry_global(void *data, struct wl_registry *registry,
                             uint32_t name, const char *interface,
@@ -58,6 +69,12 @@ static void registry_global(void *data, struct wl_registry *registry,
     } else if (!strcmp(interface, zxdg_output_manager_v1_interface.name)) {
         wl->xdg_output_manager = wl_registry_bind(
             registry, name, &zxdg_output_manager_v1_interface, 3);
+    } else if (!strcmp(interface, xdg_wm_base_interface.name)) {
+        wl->xdg_wm_base =
+            wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+        if (wl->xdg_wm_base)
+            xdg_wm_base_add_listener(wl->xdg_wm_base, &xdg_wm_base_listener,
+                                     wl);
     }
 }
 
@@ -380,6 +397,7 @@ void wayland_destroy(WaylandState *wl) {
     wl->focused = NULL;
 
     if (wl->xdg_output_manager) zxdg_output_manager_v1_destroy(wl->xdg_output_manager);
+    if (wl->xdg_wm_base) xdg_wm_base_destroy(wl->xdg_wm_base);
     if (wl->xkb_state) xkb_state_unref(wl->xkb_state);
     if (wl->xkb_ctx) xkb_context_unref(wl->xkb_ctx);
     if (wl->keyboard) wl_keyboard_destroy(wl->keyboard);

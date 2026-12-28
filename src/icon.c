@@ -1,4 +1,5 @@
 #include "icon.h"
+#include "logo.h"
 
 #include <glib.h>
 #include <librsvg/rsvg.h>
@@ -443,6 +444,22 @@ cairo_surface_t *icon_load_path(const char *path, int size) {
     return s;
 }
 
+cairo_surface_t *icon_load_builtin(const char *name, int size) {
+    if (!name || strcmp(name, "waydock-launcher") != 0 || size <= 0)
+        return NULL;
+    cairo_surface_t *surf =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, size, size);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        return NULL;
+    }
+    cairo_t *cr = cairo_create(surf);
+    waydock_launcher_icon_draw(cr, 0, 0, size);
+    cairo_destroy(cr);
+    cairo_surface_flush(surf);
+    return surf;
+}
+
 /* ---------------- custom icon pack ---------------- */
 
 static bool pack_name_matches(const char *filename, const char *base) {
@@ -534,6 +551,8 @@ static char *lookup_icon_in_pack(const char *packdir, const char *name) {
 cairo_surface_t *icon_load(const WdIconTheme *theme, const WaydockConfig *cfg,
                            const char *name, int size) {
     if (!theme || !name || !*name) return NULL;
+    cairo_surface_t *builtin = icon_load_builtin(name, size);
+    if (builtin) return builtin;
     if (!theme->base_dir && theme->n_base_dirs <= 0) return NULL;
 
     /* A user-selected icon pack overrides the system theme. */

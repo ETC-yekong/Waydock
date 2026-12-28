@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <glib.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -11,6 +12,7 @@
 #include "dock.h"
 #include "menu.h"
 #include "settings.h"
+#include "update.h"
 #include "toplevel.h"
 #include "wayland.h"
 
@@ -110,6 +112,41 @@ static void cfg_hot_reload(void) {
 /* Persist the current cfg to the watched config file, then re-arm the mtime
  * so the main loop's change detector does not immediately reload. */
 static char g_cfg_path_buf[1024];
+
+/* Open a URL in the default browser (update / release links). */
+static bool open_url_default(const char *url) {
+    if (!url || !*url) return false;
+    char *q = g_shell_quote(url);
+    char *cmd = g_strdup_printf("xdg-open %s", q);
+    bool ok = app_launch_command(cmd);
+    g_free(cmd);
+    if (!ok) {
+        cmd = g_strdup_printf("gio open %s", q);
+        ok = app_launch_command(cmd);
+        g_free(cmd);
+    }
+    g_free(q);
+    return ok;
+}
+
+static void notify_update_available(void) {
+    const char *ver = update_latest_version();
+    const char *url = update_latest_url();
+    if (!ver) return;
+    char msg[512];
+    snprintf(msg, sizeof(msg), "当前版本 %s，发现新版本 %s。%s",
+             WAYDOCK_VERSION, ver, url ? url : "");
+    char *qt = g_shell_quote("Waydock 有新版本");
+    char *qm = g_shell_quote(msg);
+    char *cmd = g_strdup_printf(
+        "notify-send -a Waydock -i waydock %s %s", qt, qm);
+    app_launch_command(cmd);
+    g_free(cmd);
+    g_free(qm);
+    g_free(qt);
+    fprintf(stderr, "waydock: update available: %s (current %s)\n", ver,
+            WAYDOCK_VERSION);
+}
 
 /* Create parent directories of `path` (best effort, like mkdir -p). */
 static void mkdir_parents(const char *path) {
@@ -368,6 +405,10 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
             settings_open_widgets(g_settings, d->output);
         }
         break;
+    case WD_CTX_OPEN_RELEASE:
+        if (update_latest_url())
+            open_url_default(update_latest_url());
+        break;
     case WD_CTX_OPEN_TRASH:
         dock_open_trash();
         if (it) dock_animate_launch(d, it);
@@ -403,14 +444,6 @@ static void key_sink_adapter(void *data, uint32_t keycode, bool pressed,
  * 3=settings dialog. */
 static int g_pointer_target = 0;
 
-/* The settings dialog's pointer input arrives on a fixed fullscreen layer
- * (so its coordinates are output-local and don't depend on the dialog's
- * moving drawing surface). Convert them to dialog-local coordinates. */
-static void settings_dialog_coords(int x, int y, int *lx, int *ly) {
-    *lx = x - g_settings->pos_left;
-    *ly = y - g_settings->pos_top;
-}
-
 static void pointer_enter(void *data, struct wl_pointer *pointer,
                           uint32_t serial, struct wl_surface *surface,
                           wl_fixed_t sx, wl_fixed_t sy) {
@@ -421,11 +454,10 @@ static void pointer_enter(void *data, struct wl_pointer *pointer,
     g_pointer_target = 0;
     g_dock = NULL;
     if (g_settings && settings_is_open(g_settings) &&
-        surface == g_settings->input_surface) {
-        int lx, ly;
-        settings_dialog_coords(x, y, &lx, &ly);
+        surface == g_settings->surface) {
         g_pointer_target = 3;
-        settings_handle_enter(g_settings, lx, ly);
+        g_settings->input_serial = serial;
+        settings_handle_enter(g_settings, x, y);
         return;
     }
     if (g_menu && surface == g_menu->surface) {
@@ -485,9 +517,7 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
     (void)data; (void)pointer; (void)time;
     int x = wl_fixed_to_int(sx), y = wl_fixed_to_int(sy);
     if (g_pointer_target == 3) {
-        int lx, ly;
-        settings_dialog_coords(x, y, &lx, &ly);
-        settings_handle_motion(g_settings, lx, ly);
+        settings_handle_motion(g_settings, x, y);
     } else if (g_pointer_target == 2) {
         menu_handle_motion(g_menu, x, y);
     } else if (g_pointer_target == 1 && g_dock) {
@@ -502,16 +532,13 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                            uint32_t state) {
     (void)data; (void)pointer; (void)time;
 
-    /* Settings dialog takes priority: it consumes presses and releases
-     * (slider dragging needs both). Clicking outside the dialog dismisses
-     * it (a "cancel" without applying). */
-    if (g_settings && settings_is_open(g_settings)) {
-        if (g_pointer_target == 3) {
-            settings_handle_click(g_settings, g_settings->pointer_x,
-                                  g_settings->pointer_y, button, state);
-        } else if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-            settings_close(g_settings);
-        }
+    /* Settings is a normal WM-managed window now. Only events targeting its
+     * surface go to the dialog; clicks on the dock/menu keep working while
+     * it is open. */
+    if (g_settings && settings_is_open(g_settings) && g_pointer_target == 3) {
+        g_settings->input_serial = serial;
+        settings_handle_click(g_settings, g_settings->pointer_x,
+                              g_settings->pointer_y, button, state);
         return;
     }
 
@@ -723,6 +750,7 @@ int main(int argc, char **argv) {
         wl.key_sink = key_sink_adapter;
         wl.key_sink_data = &settings;
     }
+    update_check_async(false);
 
     toplevel_set_change_cb(&toplevels, on_toplevel_change, NULL);
 
@@ -792,6 +820,28 @@ int main(int argc, char **argv) {
                             break;
                         }
                     }
+                }
+            }
+        }
+
+        /* Check the cached GitHub release answer once per second and notify
+         * (and refresh the About page) when a newer version appears. */
+        {
+            static uint64_t last_update_ms = 0;
+            static bool update_notified = false;
+            struct timespec uts;
+            clock_gettime(CLOCK_MONOTONIC, &uts);
+            uint64_t unow = (uint64_t)uts.tv_sec * 1000u +
+                            (uint64_t)uts.tv_nsec / 1000000u;
+            if (unow - last_update_ms >= 1000) {
+                last_update_ms = unow;
+                if (update_poll()) {
+                    if (update_available() && !update_notified) {
+                        update_notified = true;
+                        notify_update_available();
+                    }
+                    if (g_settings && settings_is_open(g_settings))
+                        settings_render(g_settings);
                 }
             }
         }

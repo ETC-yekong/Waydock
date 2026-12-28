@@ -8,6 +8,9 @@
 #include "config.h"
 #include "wayland.h"
 
+struct xdg_surface;
+struct xdg_toplevel;
+
 /* A settings dialog: a layer-shell overlay popup with controls for the
  * common Waydock options. Edits are staged in a draft copy and previewed
  * live on the docks; "Apply" commits and persists them, closing without
@@ -105,6 +108,7 @@ typedef enum {
     WD_SK_BTN_EXPORT,
     /* about page */
     WD_SK_BTN_ABOUT_GITHUB,
+    WD_SK_BTN_ABOUT_UPDATE,
     /* footer buttons */
     WD_SK_BTN_APPLY,
     WD_SK_BTN_CLOSE,
@@ -147,9 +151,11 @@ typedef struct WdSettings {
     WdOutput *output;       /* monitor the dialog is shown on */
 
     struct wl_surface *surface;
-    struct zwlr_layer_surface_v1 *layer_surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *xdg_toplevel;
     bool configured;
     int width, height;      /* logical size */
+    uint32_t input_serial;  /* last pointer button serial (for xdg move) */
 
     /* Double-buffered shm surfaces: a buffer is only reused after the
      * compositor sent wl_buffer.release for it. A single buffer stalls because
@@ -168,25 +174,6 @@ typedef struct WdSettings {
     int pointer_x, pointer_y;
     int hover;              /* widget under pointer, -1 = none */
     int drag;               /* slider being dragged, -1 = none */
-
-    /* Dialog position on the output (logical px) and window-drag state.
-     * Pressing an empty area / title bar grabs the window; motion moves it
-     * via the layer-surface margin. */
-    int pos_left, pos_top;
-    bool dragging;
-    int drag_grab_x, drag_grab_y;
-
-    /* Fullscreen transparent input layer that receives all pointer events
-     * while the dialog is open. It never moves, so pointer coordinates are
-     * stable output-local values and dragging the dialog (moving the drawing
-     * surface via margins) cannot feed back into the coordinate math. */
-    struct wl_surface *input_surface;
-    struct zwlr_layer_surface_v1 *input_layer_surface;
-    struct wl_buffer *input_buffer;
-    void *input_shm;
-    size_t input_shm_size;
-    int input_w, input_h;
-    bool input_configured;
 
     int tab;                /* active sidebar category */
     WdSettingWidget widgets[WD_SK_COUNT];
@@ -263,6 +250,7 @@ void settings_open(WdSettings *s, WdOutput *output);
 /* Open the dialog on the widgets/components page. */
 void settings_open_widgets(WdSettings *s, WdOutput *output);
 void settings_close(WdSettings *s);
+void settings_render(WdSettings *s);
 bool settings_is_open(const WdSettings *s);
 
 void settings_set_on_change(WdSettings *s,

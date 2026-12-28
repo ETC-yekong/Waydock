@@ -16,6 +16,7 @@ struct wl_keyboard;
 struct wl_output;
 struct zxdg_output_manager_v1;
 struct zxdg_output_v1;
+struct xdg_wm_base;
 struct xkb_context;
 struct xkb_state;
 
@@ -42,6 +43,7 @@ typedef struct {
     struct zwlr_foreign_toplevel_manager_v1 *toplevel_manager;
     struct wl_seat *seat;
     struct zxdg_output_manager_v1 *xdg_output_manager;
+    struct xdg_wm_base *xdg_wm_base;
 
     /* All outputs. Each is created with its own wl_output and (when the
      * compositor provides xdg-output) its logical geometry. */

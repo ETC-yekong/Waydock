@@ -23,7 +23,8 @@
 #include "app.h"
 #include "logo.h"
 #include "text.h"
-#include "wlr-layer-shell-unstable-v1-client-protocol.h"
+#include "update.h"
+#include "xdg-shell-client-protocol.h"
 
 #define SETTINGS_W 720
 #define SETTINGS_H 560
@@ -61,8 +62,7 @@
 /* Max characters in the numeric entry box. */
 #define SETTINGS_EDIT_MAX 6
 
-/* Forward declarations (layer configure callback re-renders). */
-static void settings_render(WdSettings *s);
+/* Forward declarations (xdg configure callback re-renders). */
 static void settings_layout(WdSettings *s);
 
 /* ---------------- shm helper (mirrors menu.c) ---------------- */
@@ -336,177 +336,84 @@ static void spawn_url(const char *url) {
     }
 }
 
-/* ---------------- layer surface events ---------------- */
-static void settings_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
-                                     uint32_t serial, uint32_t width,
-                                     uint32_t height) {
+/* ---------------- xdg-shell window events ---------------- */
+static void settings_xdg_surface_configure(void *data, struct xdg_surface *xs,
+                                           uint32_t serial) {
     WdSettings *s = data;
+    xdg_surface_ack_configure(xs, serial);
     s->configured = true;
-    s->width = (int)width;
-    s->height = (int)height;
-    zwlr_layer_surface_v1_ack_configure(ls, serial);
-    settings_render(s); /* pointer enter re-marks hover when it arrives */
+    settings_render(s);
 }
 
-static void settings_layer_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
-    (void)data; (void)ls;
-    /* The compositor closed the surface; we only tear down on close(). */
-}
-
-static const struct zwlr_layer_surface_v1_listener settings_layer_listener = {
-    .configure = settings_layer_configure,
-    .closed = settings_layer_closed,
+static const struct xdg_surface_listener settings_xdg_surface_listener = {
+    .configure = settings_xdg_surface_configure,
 };
 
-/* ---------------- fullscreen pointer-input layer ---------------- */
-
-static void settings_input_render(WdSettings *s);
-
-static void settings_input_configure(void *data,
-                                     struct zwlr_layer_surface_v1 *ls,
-                                     uint32_t serial, uint32_t width,
-                                     uint32_t height) {
+static void settings_xdg_toplevel_configure(void *data,
+                                            struct xdg_toplevel *toplevel,
+                                            int32_t width, int32_t height,
+                                            struct wl_array *states) {
+    (void)toplevel;
+    (void)states;
     WdSettings *s = data;
-    s->input_configured = true;
-    s->input_w = (int)width;
-    s->input_h = (int)height;
-    zwlr_layer_surface_v1_ack_configure(ls, serial);
-    settings_input_render(s);
+    if (width > 0) s->width = (int)width;
+    if (height > 0) s->height = (int)height;
 }
 
-static void settings_input_closed(void *data, struct zwlr_layer_surface_v1 *ls) {
-    (void)data;
-    (void)ls;
+static void settings_xdg_toplevel_close(void *data,
+                                        struct xdg_toplevel *toplevel) {
+    (void)toplevel;
+    settings_close((WdSettings *)data);
 }
 
-static const struct zwlr_layer_surface_v1_listener settings_input_listener = {
-    .configure = settings_input_configure,
-    .closed = settings_input_closed,
+static const struct xdg_toplevel_listener settings_xdg_toplevel_listener = {
+    .configure = settings_xdg_toplevel_configure,
+    .close = settings_xdg_toplevel_close,
+    .configure_bounds = NULL,
+    .wm_capabilities = NULL,
 };
-
-/* Attach a fully transparent buffer to the fixed fullscreen input surface.
- * That surface only exists to receive pointer events with stable output-local
- * coordinates while the dialog itself is moved via layer-surface margins. */
-static void settings_input_render(WdSettings *s) {
-    if (!s->input_surface || !s->input_configured) return;
-    int scale = settings_scale(s);
-    int w = s->input_w > 0 ? s->input_w : 1;
-    int h = s->input_h > 0 ? s->input_h : 1;
-    int pw = w * scale, ph = h * scale;
-    int stride = pw * 4;
-    size_t size = (size_t)stride * ph;
-
-    if (!s->input_buffer || s->input_shm_size != size) {
-        if (s->input_buffer) {
-            wl_buffer_destroy(s->input_buffer);
-            s->input_buffer = NULL;
-        }
-        if (s->input_shm) {
-            munmap(s->input_shm, s->input_shm_size);
-            s->input_shm = NULL;
-        }
-        int fd = settings_shm_file(size);
-        if (fd < 0) return;
-        void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (data == MAP_FAILED) {
-            close(fd);
-            return;
-        }
-        memset(data, 0, size); /* fully transparent */
-        struct wl_shm_pool *pool = wl_shm_create_pool(s->wl->shm, fd, size);
-        s->input_buffer = wl_shm_pool_create_buffer(
-            pool, 0, pw, ph, stride, WL_SHM_FORMAT_ARGB8888);
-        wl_shm_pool_destroy(pool);
-        close(fd);
-        s->input_shm = data;
-        s->input_shm_size = size;
-    }
-    wl_surface_set_buffer_scale(s->input_surface, scale);
-    wl_surface_attach(s->input_surface, s->input_buffer, 0, 0);
-    wl_surface_damage(s->input_surface, 0, 0, w, h);
-    wl_surface_commit(s->input_surface);
-}
 
 /* ---------------- lifecycle ---------------- */
 static bool settings_create_surface(WdSettings *s) {
     if (s->surface) return true;
+    if (!s->wl->xdg_wm_base) {
+        fprintf(stderr, "waydock: compositor lacks xdg-shell; cannot open "
+                        "settings window\n");
+        return false;
+    }
     s->surface = wl_compositor_create_surface(s->wl->compositor);
-    struct wl_output *out = s->output ? s->output->output
-                            : (s->wl->focused ? s->wl->focused->output : NULL);
-    s->layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        s->wl->layer_shell, s->surface, out,
-        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-settings");
-    if (!s->layer_surface) {
+    s->xdg_surface =
+        xdg_wm_base_get_xdg_surface(s->wl->xdg_wm_base, s->surface);
+    if (!s->xdg_surface) {
         wl_surface_destroy(s->surface);
         s->surface = NULL;
         return false;
     }
-    zwlr_layer_surface_v1_add_listener(s->layer_surface,
-                                       &settings_layer_listener, s);
-    zwlr_layer_surface_v1_set_exclusive_zone(s->layer_surface, -1);
-    /* The drawing surface ignores pointer input: the fixed fullscreen input
-     * surface created below receives it at stable output coordinates. */
-    struct wl_region *empty =
-        wl_compositor_create_region(s->wl->compositor);
-    if (empty) {
-        wl_surface_set_input_region(s->surface, empty);
-        wl_region_destroy(empty);
-    }
-    /* Exclusive keyboard focus: while the settings dialog is open it owns
-     * the keyboard so the numeric entry boxes can receive typed digits. */
-    zwlr_layer_surface_v1_set_keyboard_interactivity(
-        s->layer_surface, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
-
-    /* Fullscreen transparent pointer-input layer (never moves). */
-    s->input_surface = wl_compositor_create_surface(s->wl->compositor);
-    s->input_layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        s->wl->layer_shell, s->input_surface, out,
-        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "waydock-settings-input");
-    if (!s->input_layer_surface) {
-        wl_surface_destroy(s->input_surface);
-        s->input_surface = NULL;
-        zwlr_layer_surface_v1_destroy(s->layer_surface);
-        s->layer_surface = NULL;
+    xdg_surface_add_listener(s->xdg_surface, &settings_xdg_surface_listener,
+                             s);
+    s->xdg_toplevel = xdg_surface_get_toplevel(s->xdg_surface);
+    if (!s->xdg_toplevel) {
+        xdg_surface_destroy(s->xdg_surface);
+        s->xdg_surface = NULL;
         wl_surface_destroy(s->surface);
         s->surface = NULL;
         return false;
     }
-    zwlr_layer_surface_v1_add_listener(s->input_layer_surface,
-                                       &settings_input_listener, s);
-    zwlr_layer_surface_v1_set_exclusive_zone(s->input_layer_surface, -1);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(
-        s->input_layer_surface,
-        ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
-    zwlr_layer_surface_v1_set_anchor(
-        s->input_layer_surface,
-        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
-            ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
-            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
-    zwlr_layer_surface_v1_set_size(s->input_layer_surface, 0, 0);
-    s->input_configured = false;
-    wl_surface_commit(s->input_surface);
+    xdg_toplevel_add_listener(s->xdg_toplevel, &settings_xdg_toplevel_listener,
+                              s);
+    xdg_toplevel_set_title(s->xdg_toplevel, "Waydock 设置");
+    xdg_toplevel_set_app_id(s->xdg_toplevel, "waydock");
+    /* Fixed size makes tiling compositors (niri/sway) treat the dialog as a
+     * floating window by default, and lets the WM manage move/focus like a
+     * normal application window. */
+    xdg_toplevel_set_min_size(s->xdg_toplevel, SETTINGS_W, SETTINGS_H);
+    xdg_toplevel_set_max_size(s->xdg_toplevel, SETTINGS_W, SETTINGS_H);
+    s->configured = false;
+    wl_surface_commit(s->surface);
     return true;
 }
 
 static void settings_teardown_surface(WdSettings *s) {
-    if (s->input_buffer) {
-        wl_buffer_destroy(s->input_buffer);
-        s->input_buffer = NULL;
-    }
-    if (s->input_shm) {
-        munmap(s->input_shm, s->input_shm_size);
-        s->input_shm = NULL;
-        s->input_shm_size = 0;
-    }
-    if (s->input_layer_surface) {
-        zwlr_layer_surface_v1_destroy(s->input_layer_surface);
-        s->input_layer_surface = NULL;
-    }
-    if (s->input_surface) {
-        wl_surface_destroy(s->input_surface);
-        s->input_surface = NULL;
-    }
-    s->input_configured = false;
     for (int b = 0; b < 2; b++) {
         if (s->buffers[b]) {
             wl_buffer_destroy(s->buffers[b]);
@@ -523,9 +430,13 @@ static void settings_teardown_surface(WdSettings *s) {
     s->buf_ph = 0;
     s->buf_index = 0;
     s->redraw_pending = false;
-    if (s->layer_surface) {
-        zwlr_layer_surface_v1_destroy(s->layer_surface);
-        s->layer_surface = NULL;
+    if (s->xdg_toplevel) {
+        xdg_toplevel_destroy(s->xdg_toplevel);
+        s->xdg_toplevel = NULL;
+    }
+    if (s->xdg_surface) {
+        xdg_surface_destroy(s->xdg_surface);
+        s->xdg_surface = NULL;
     }
     if (s->surface) {
         wl_surface_destroy(s->surface);
@@ -934,6 +845,7 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_EXPORT, x, 206, 240, 34);
     } else if (s->tab == TAB_ABOUT) {
         set_widget(s, WD_SK_BTN_ABOUT_GITHUB, x, 348, 230, 34);
+        set_widget(s, WD_SK_BTN_ABOUT_UPDATE, x + cw - 140, 438, 140, 34);
     }
 }
 
@@ -984,21 +896,37 @@ static bool is_slider_kind(int k) {
            k == WD_SK_SLIDER_MARGIN || k == WD_SK_SLIDER_PADDING;
 }
 
+/* Material 3 dark blue seed scheme (approximate baseline tokens). */
+#define M3_SURFACE          0.075,0.075,0.078,1.0
+#define M3_SURFACE_LOW      0.106,0.106,0.114,1.0
+#define M3_SURFACE_CONT     0.118,0.122,0.125,1.0
+#define M3_SURFACE_HIGH     0.157,0.165,0.169,1.0
+#define M3_SURFACE_HIGHEST  0.200,0.208,0.212,1.0
+#define M3_PRIMARY          0.659,0.780,0.980,1.0
+#define M3_ON_PRIMARY       0.024,0.180,0.435,1.0
+#define M3_PRIMARY_CONT     0.031,0.259,0.627,1.0
+#define M3_ON_PRIMARY_CONT  0.827,0.890,0.992,1.0
+#define M3_SECONDARY_CONT   0.0,0.290,0.467,1.0
+#define M3_ON_SECONDARY_CONT 0.761,0.906,1.0,1.0
+#define M3_ON_SURFACE       0.890,0.890,0.890,1.0
+#define M3_ON_SURFACE_VAR   0.769,0.780,0.773,1.0
+#define M3_OUTLINE          0.557,0.569,0.561,1.0
+#define M3_OUTLINE_VAR      0.267,0.278,0.275,1.0
+#define M3_ERROR            0.949,0.722,0.710,1.0
+#define M3_TERTIARY         0.490,0.847,0.749,1.0
+
 static void draw_section(cairo_t *cr, int x, int y, const char *label) {
-    text_set_font(cr, 12.0, 1);
-    cairo_set_source_rgba(cr, 0.66, 0.70, 0.78, 1.0);
+    text_set_font(cr, 13.0, 1);
+    cairo_set_source_rgba(cr, M3_PRIMARY);
     text_draw(cr, x, y, label);
     text_set_font(cr, 13.0, 0);
 }
 
-/* macOS-style grouped card behind a set of controls. */
+/* Material 3 filled card behind a group of controls. */
 static void draw_card(cairo_t *cr, double x, double y, double w, double h) {
-    rounded_rect(cr, x, y, w, h, 10);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.075);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
+    rounded_rect(cr, x, y, w, h, 16);
+    cairo_set_source_rgba(cr, M3_SURFACE_HIGH);
+    cairo_fill(cr);
 }
 
 /* Colored result/error line used by several pages and the footer. */
@@ -1006,114 +934,107 @@ static void draw_status_line(cairo_t *cr, double x, double y, double max_w,
                              const char *text, bool ok) {
     if (!text || !text[0]) return;
     if (ok)
-        cairo_set_source_rgba(cr, 0.45, 0.80, 0.62, 1.0);
+        cairo_set_source_rgba(cr, M3_TERTIARY);
     else
-        cairo_set_source_rgba(cr, 0.96, 0.48, 0.48, 1.0);
+        cairo_set_source_rgba(cr, M3_ERROR);
     text_set_font(cr, 12.0, 0);
     draw_text_clip(cr, x, y, max_w, 12.0, text);
 }
 
-/* Rounded dark text field with an accent focus ring while editing. */
+/* Material 3 filled text field with a primary focus outline. */
 static void draw_text_field(cairo_t *cr, int x, int y, int w, int h,
                             const char *value, bool editing, int cursor) {
-    rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, 7);
+    rounded_rect(cr, x, y, w, h, 8);
     if (editing) {
-        cairo_set_source_rgba(cr, 0.10, 0.14, 0.22, 0.95);
+        cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 0.30, 0.58, 1.0, 1.0);
-        cairo_set_line_width(cr, 1.5);
+        cairo_set_source_rgba(cr, M3_PRIMARY);
+        cairo_set_line_width(cr, 2.0);
         cairo_stroke(cr);
     } else {
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+        cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+        cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
         cairo_set_line_width(cr, 1);
         cairo_stroke(cr);
     }
     text_set_font(cr, 13.0, 0);
-    cairo_set_source_rgba(cr, 0.93, 0.94, 0.97, 1.0);
-    draw_text_clip(cr, x + 10, y + h / 2.0 + 4.5, w - 20, 13.0, value);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    draw_text_clip(cr, x + 12, y + h / 2.0 + 4.5, w - 24, 13.0, value);
     if (editing) {
         char pr[WD_SETTINGS_CMD_MAX + 8];
         int n = cursor < (int)sizeof(pr) - 1 ? cursor : (int)sizeof(pr) - 1;
         if (n < 0) n = 0;
         memcpy(pr, value, (size_t)n);
         pr[n] = '\0';
-        double cx = x + 10 + text_width(13.0, pr) + 1;
-        cairo_set_source_rgba(cr, 0.45, 0.70, 1.0, 1.0);
-        cairo_rectangle(cr, cx, y + (h - 15) / 2.0, 1.6, 15);
+        double cx = x + 12 + text_width(13.0, pr) + 1;
+        cairo_set_source_rgba(cr, M3_PRIMARY);
+        cairo_rectangle(cr, cx, y + (h - 15) / 2.0, 1.8, 15);
         cairo_fill(cr);
     }
 }
 
+/* Material 3 segmented button. */
 static void draw_radio(cairo_t *cr, int x, int y, int w, int h,
                        const char *label, bool selected, bool hover) {
-    rounded_rect(cr, x, y, w, h, 8);
+    rounded_rect(cr, x, y, w, h, h / 2.0);
     if (selected) {
-        cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
-        cairo_pattern_add_color_stop_rgba(g, 0.0, 0.24, 0.53, 0.99, 1.0);
-        cairo_pattern_add_color_stop_rgba(g, 1.0, 0.13, 0.40, 0.89, 1.0);
-        cairo_set_source(cr, g);
-        cairo_fill_preserve(cr);
-        cairo_pattern_destroy(g);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
+        cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
+        cairo_fill(cr);
     } else {
-        cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.09 : 0.05);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.14 : 0.07);
+        if (hover) {
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
+            cairo_fill_preserve(cr);
+            cairo_set_source_rgba(cr, M3_OUTLINE);
+        } else {
+            cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
+        }
         cairo_set_line_width(cr, 1);
         cairo_stroke(cr);
     }
-    text_set_font(cr, 13.0, selected ? 1 : 0);
+    text_set_font(cr, 13.0, 0);
     if (selected)
-        cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
     else
-        cairo_set_source_rgba(cr, 0.78, 0.81, 0.88, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     double tw = text_width(13.0, label);
     text_draw(cr, x + (w - tw) / 2.0, y + h / 2.0 + 5, label);
     text_set_font(cr, 13.0, 0);
 }
 
+/* Material 3 switch row. */
 static void draw_check(cairo_t *cr, int x, int y, int w, int h,
                        const char *label, bool checked, bool hover) {
     if (hover) {
-        rounded_rect(cr, x, y, w, h, 8);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+        rounded_rect(cr, x, y, w, h, 12);
+        cairo_set_source_rgba(cr, 1, 1, 1, 0.05);
         cairo_fill(cr);
     }
     text_set_font(cr, 13.0, 0);
-    cairo_set_source_rgba(cr, 0.93, 0.94, 0.97, 1.0);
-    text_draw(cr, x + 12, y + h / 2.0 + 5, label);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    text_draw(cr, x + 14, y + h / 2.0 + 5, label);
 
-    double tw = 40, th = 24;
-    double tx = x + w - tw - 8;
+    double tw = 52, th = 32;
+    double tx = x + w - tw - 10;
     double ty = y + (h - th) / 2.0;
     rounded_rect(cr, tx, ty, tw, th, th / 2);
     if (checked) {
-        cairo_pattern_t *g = cairo_pattern_create_linear(0, ty, 0, ty + th);
-        cairo_pattern_add_color_stop_rgba(g, 0.0, 0.24, 0.53, 0.99, 1.0);
-        cairo_pattern_add_color_stop_rgba(g, 1.0, 0.13, 0.40, 0.89, 1.0);
-        cairo_set_source(cr, g);
+        cairo_set_source_rgba(cr, M3_PRIMARY);
         cairo_fill(cr);
-        cairo_pattern_destroy(g);
     } else {
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
+        cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
-        cairo_set_line_width(cr, 1);
+        cairo_set_source_rgba(cr, M3_OUTLINE);
+        cairo_set_line_width(cr, 2);
         cairo_stroke(cr);
     }
-    double kx = checked ? tx + tw - th / 2.0 : tx + th / 2.0;
+    double kr = checked ? 12.0 : 8.0;
+    double kx = checked ? tx + tw - 4 - 12.0 : tx + 4 + 8.0;
     double ky = ty + th / 2.0;
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.20);
+    cairo_set_source_rgba(cr, checked ? 0.024 : 0.769, checked ? 0.180 : 0.780,
+                          checked ? 0.435 : 0.773, 1.0);
     cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, ky + 1, th / 2.0 - 3.0, 0, 2 * M_PI);
-    cairo_fill(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 1.0);
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, ky, th / 2.0 - 3.0, 0, 2 * M_PI);
+    cairo_arc(cr, kx, ky, kr, 0, 2 * M_PI);
     cairo_fill(cr);
 }
 
@@ -1122,7 +1043,7 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
                         bool editing, const char *edit_buf, int edit_cursor) {
     char buf[32];
     text_set_font(cr, 13.0, 0);
-    cairo_set_source_rgba(cr, 0.93, 0.94, 0.97, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
     text_draw(cr, x, y + 16, label);
 
     /* Numeric value: show the typed buffer while editing, else the value. */
@@ -1134,35 +1055,35 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     double box_w = fmax(40.0, vw + 16);
     double box_x = x + w - box_w;
 
+    rounded_rect(cr, box_x, y, box_w, 24, 8);
+    cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
+    cairo_fill_preserve(cr);
     if (editing) {
-        rounded_rect(cr, box_x + 0.5, y + 0.5, box_w - 1, 22, 6);
-        cairo_set_source_rgba(cr, 0.10, 0.14, 0.22, 0.95);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 0.30, 0.58, 1.0, 1.0);
-        cairo_set_line_width(cr, 1.5);
+        cairo_set_source_rgba(cr, M3_PRIMARY);
+        cairo_set_line_width(cr, 2);
         cairo_stroke(cr);
-        cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 1.0);
-        text_draw(cr, box_x + 7, y + 16, shown);
+    } else {
+        cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+    }
+    if (editing) {
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        text_draw(cr, box_x + 8, y + 17, shown);
         char pr[16];
         int n = edit_cursor < (int)sizeof(pr) - 1 ? edit_cursor
                                                   : (int)sizeof(pr) - 1;
         if (n < 0) n = 0;
         memcpy(pr, shown, (size_t)n);
         pr[n] = '\0';
-        double cur_x = box_x + 7 + text_width(13.0, pr) + 1;
-        cairo_set_source_rgba(cr, 0.45, 0.70, 1.0, 1.0);
-        cairo_rectangle(cr, cur_x, y + 5, 1.5, 13);
+        double cur_x = box_x + 8 + text_width(13.0, pr) + 1;
+        cairo_set_source_rgba(cr, M3_PRIMARY);
+        cairo_rectangle(cr, cur_x, y + 5, 1.6, 14);
         cairo_fill(cr);
     } else {
-        rounded_rect(cr, box_x + 0.5, y + 0.5, box_w - 1, 22, 6);
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.22);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
-        cairo_set_source_rgba(cr, 0.9, 0.9, 0.94, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
         double tw = text_width(13.0, shown);
-        text_draw(cr, box_x + (box_w - tw) / 2.0, y + 16, shown);
+        text_draw(cr, box_x + (box_w - tw) / 2.0, y + 17, shown);
     }
 
     double ty = y + h - 8;
@@ -1171,52 +1092,41 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     if (frac < 0) frac = 0;
     if (frac > 1) frac = 1;
     rounded_rect(cr, x, ty - 2, w, 4, 2);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
+    cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
     cairo_fill(cr);
     if (w * frac > 1.0) {
         rounded_rect(cr, x, ty - 2, w * frac, 4, 2);
-        cairo_set_source_rgba(cr, 0.24, 0.53, 0.99, 1.0);
+        cairo_set_source_rgba(cr, M3_PRIMARY);
         cairo_fill(cr);
     }
     double kx = x + w * frac;
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.28);
     cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, ty + 1, 7, 0, 2 * M_PI);
-    cairo_fill(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, drag ? 0.96 : 1.0);
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, kx, ty, 7, 0, 2 * M_PI);
+    cairo_arc(cr, kx, ty, drag ? 9.0 : 8.0, 0, 2 * M_PI);
+    cairo_set_source_rgba(cr, M3_PRIMARY);
     cairo_fill(cr);
 }
 
+/* Material 3 button: filled (accent) or tonal (secondary). */
 static void draw_button(cairo_t *cr, int x, int y, int w, int h,
                         const char *label, bool hover, bool accent) {
-    rounded_rect(cr, x + 0.5, y + 0.5, w - 1, h - 1, 8);
+    rounded_rect(cr, x, y, w, h, h / 2.0);
     if (accent) {
-        cairo_pattern_t *g = cairo_pattern_create_linear(0, y, 0, y + h);
-        if (hover) {
-            cairo_pattern_add_color_stop_rgba(g, 0.0, 0.30, 0.60, 1.0, 1.0);
-            cairo_pattern_add_color_stop_rgba(g, 1.0, 0.15, 0.43, 0.93, 1.0);
-        } else {
-            cairo_pattern_add_color_stop_rgba(g, 0.0, 0.24, 0.53, 0.99, 1.0);
-            cairo_pattern_add_color_stop_rgba(g, 1.0, 0.12, 0.39, 0.88, 1.0);
-        }
-        cairo_set_source(cr, g);
-        cairo_fill_preserve(cr);
-        cairo_pattern_destroy(g);
-        cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.24 : 0.16);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
+        cairo_set_source_rgba(cr, hover ? 0.73 : 0.659, hover ? 0.84 : 0.780,
+                              hover ? 0.99 : 0.980, 1.0);
+        cairo_fill(cr);
     } else {
-        cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.12 : 0.07);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1, 1, 1, hover ? 0.18 : 0.10);
-        cairo_set_line_width(cr, 1);
-        cairo_stroke(cr);
+        if (hover) {
+            cairo_set_source_rgba(cr, 0.06, 0.36, 0.56, 1.0);
+        } else {
+            cairo_set_source_rgba(cr, 0.0, 0.29, 0.467, 1.0);
+        }
+        cairo_fill(cr);
     }
-    text_set_font(cr, 13.0, accent ? 1 : 0);
-    cairo_set_source_rgba(cr, accent ? 1.0 : 0.93, accent ? 1.0 : 0.94,
-                          accent ? 1.0 : 0.97, 1.0);
+    text_set_font(cr, 13.0, 1);
+    if (accent)
+        cairo_set_source_rgba(cr, M3_ON_PRIMARY);
+    else
+        cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
     double tw = text_width(13.0, label);
     text_draw(cr, x + (w - tw) / 2.0, y + h / 2.0 + 5, label);
     text_set_font(cr, 13.0, 0);
@@ -1343,58 +1253,46 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
 static void paint_tabs(WdSettings *s, cairo_t *cr) {
     static const char *names[9] = { "位置", "尺寸", "行为", "美化", "组件",
                                     "图标", "启动器", "配置", "关于" };
-    /* App tile in the sidebar header. */
-    waydock_logo_draw(cr, 14, 16, 28);
-    text_set_font(cr, 15.0, 1);
-    cairo_set_source_rgba(cr, 0.95, 0.96, 0.99, 1.0);
-    text_draw(cr, 52, 31, "Waydock");
-    text_set_font(cr, 11.0, 0);
-    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
-    text_draw(cr, 52, 47, "设置");
+    /* App mark + title in the navigation drawer header. */
+    waydock_logo_draw(cr, 16, 16, 32);
+    text_set_font(cr, 16.0, 1);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    text_draw(cr, 56, 32, "Waydock");
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    text_draw(cr, 56, 49, "设置");
 
     for (int i = 0; i < 9; i++) {
         const WdSettingWidget *t = &s->widgets[WD_SK_TAB_POS + i];
         bool active = (s->tab == i);
         bool hover = (s->hover == WD_SK_TAB_POS + i);
         if (active) {
-            cairo_pattern_t *tg = cairo_pattern_create_linear(0, t->y,
-                                                              0, t->y + t->h);
-            cairo_pattern_add_color_stop_rgba(tg, 0.0, 0.24, 0.53, 0.99, 1.0);
-            cairo_pattern_add_color_stop_rgba(tg, 1.0, 0.12, 0.39, 0.88, 1.0);
-            rounded_rect(cr, t->x, t->y, t->w, t->h, 8);
-            cairo_set_source(cr, tg);
-            cairo_fill_preserve(cr);
-            cairo_pattern_destroy(tg);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
-            cairo_set_line_width(cr, 1);
-            cairo_stroke(cr);
+            rounded_rect(cr, t->x, t->y, t->w, t->h, t->h / 2.0);
+            cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
+            cairo_fill(cr);
         } else if (hover) {
-            rounded_rect(cr, t->x, t->y, t->w, t->h, 8);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+            rounded_rect(cr, t->x, t->y, t->w, t->h, t->h / 2.0);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
             cairo_fill(cr);
         }
         if (active)
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.96);
-        else if (hover)
-            cairo_set_source_rgba(cr, 0.84, 0.87, 0.94, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
         else
-            cairo_set_source_rgba(cr, 0.64, 0.68, 0.76, 1.0);
-        draw_tab_icon(cr, i, t->x + 18, t->y + t->h / 2.0);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        draw_tab_icon(cr, i, t->x + 20, t->y + t->h / 2.0);
         text_set_font(cr, 13.0, active ? 1 : 0);
         if (active)
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.98);
-        else if (hover)
-            cairo_set_source_rgba(cr, 0.94, 0.95, 0.98, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
         else
-            cairo_set_source_rgba(cr, 0.82, 0.85, 0.91, 1.0);
-        text_draw(cr, t->x + 36, t->y + t->h / 2.0 + 5, names[i]);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, t->x + 38, t->y + t->h / 2.0 + 5, names[i]);
     }
 
     char ver[64];
     snprintf(ver, sizeof(ver), "版本 %s", WAYDOCK_VERSION);
     text_set_font(cr, 11.0, 0);
-    cairo_set_source_rgba(cr, 0.52, 0.56, 0.63, 1.0);
-    text_draw(cr, 16, SETTINGS_H - 20, ver);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    text_draw(cr, 18, SETTINGS_H - 20, ver);
     text_set_font(cr, 13.0, 0);
 }
 
@@ -1682,8 +1580,15 @@ static void paint_launcher_page(WdSettings *s, cairo_t *cr) {
     draw_button(cr, add->x, add->y, add->w, add->h, "添加启动项",
                 s->hover == WD_SK_BTN_L_ADD, true);
 
-    draw_status_line(cr, SETTINGS_CX, det->y + det->h + 20, SETTINGS_CW,
-                     s->status, s->status_ok);
+    if (s->status[0]) {
+        draw_status_line(cr, SETTINGS_CX, det->y + det->h + 20, SETTINGS_CW,
+                         s->status, s->status_ok);
+    } else {
+        text_set_font(cr, 12.0, 0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        draw_text_clip(cr, SETTINGS_CX, det->y + det->h + 20, SETTINGS_CW,
+                       12.0, "图标可留空：默认使用内置启动器图标，也可填写图片路径");
+    }
 
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_L_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_L_NEXT];
@@ -1765,10 +1670,10 @@ static void paint_about_page(WdSettings *s, cairo_t *cr) {
 
     double text_x = SETTINGS_CX + 76;
     text_set_font(cr, 23.0, 1);
-    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
     text_draw(cr, text_x, 124, "Waydock");
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     text_draw(cr, text_x, 147, "轻量、可自定义的原生 Wayland Dock");
 
     char ver[64];
@@ -1776,12 +1681,9 @@ static void paint_about_page(WdSettings *s, cairo_t *cr) {
     text_set_font(cr, 11.5, 0);
     double vw = text_width(11.5, ver);
     rounded_rect(cr, text_x, 158, vw + 20, 22, 11);
-    cairo_set_source_rgba(cr, 0.24, 0.53, 0.99, 0.18);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.40, 0.62, 1.0, 0.35);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-    cairo_set_source_rgba(cr, 0.58, 0.75, 1.0, 1.0);
+    cairo_set_source_rgba(cr, M3_PRIMARY_CONT);
+    cairo_fill(cr);
+    cairo_set_source_rgba(cr, M3_ON_PRIMARY_CONT);
     text_draw(cr, text_x + 10, 173, ver);
 
     /* Project information card. */
@@ -1793,16 +1695,16 @@ static void paint_about_page(WdSettings *s, cairo_t *cr) {
     for (int i = 0; i < 3; i++) {
         double y = 260 + i * 34;
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.60, 0.64, 0.72, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
         text_draw(cr, SETTINGS_CX, y, labels[i]);
         if (i == 2)
-            cairo_set_source_rgba(cr, 0.58, 0.75, 1.0, 1.0);
+            cairo_set_source_rgba(cr, M3_PRIMARY);
         else
-            cairo_set_source_rgba(cr, 0.93, 0.94, 0.97, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE);
         draw_text_clip(cr, SETTINGS_CX + 96, y, SETTINGS_CW - 96, 13.0,
                        values[i]);
         if (i < 2) {
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.05);
+            cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
             cairo_rectangle(cr, SETTINGS_CX + 8, y + 13, SETTINGS_CW - 16, 1);
             cairo_fill(cr);
         }
@@ -1812,10 +1714,26 @@ static void paint_about_page(WdSettings *s, cairo_t *cr) {
     draw_button(cr, gh->x, gh->y, gh->w, gh->h, "打开 GitHub 仓库",
                 s->hover == WD_SK_BTN_ABOUT_GITHUB, true);
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     draw_text_clip(cr, gh->x + gh->w + 14, gh->y + 21,
                    SETTINGS_CARD_X + SETTINGS_CARD_W - gh->x - gh->w - 28,
                    12.0, "在默认浏览器中打开");
+
+    /* Update check card. */
+    draw_card(cr, SETTINGS_CARD_X, 420, SETTINGS_CARD_W, 78);
+    draw_section(cr, SETTINGS_CX, 440, "软件更新");
+    bool avail = update_available();
+    text_set_font(cr, 12.0, 0);
+    if (avail)
+        cairo_set_source_rgba(cr, M3_TERTIARY);
+    else
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    draw_text_clip(cr, SETTINGS_CX, 466, SETTINGS_CW - 156, 12.0,
+                   update_status());
+    const WdSettingWidget *up = &s->widgets[WD_SK_BTN_ABOUT_UPDATE];
+    draw_button(cr, up->x, up->y, up->w, up->h,
+                avail ? "下载新版本" : "检查更新",
+                s->hover == WD_SK_BTN_ABOUT_UPDATE, avail);
 }
 
 static void paint_main(WdSettings *s, cairo_t *cr) {
@@ -1834,15 +1752,15 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     };
     paint_tabs(s, cr);
 
-    /* Page header. */
-    text_set_font(cr, 21.0, 1);
-    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
-    text_draw(cr, SETTINGS_CX, 44, titles[s->tab]);
+    /* Page header (Material 3 headline + supporting text). */
+    text_set_font(cr, 22.0, 1);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    text_draw(cr, SETTINGS_CX, 46, titles[s->tab]);
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.60, 0.64, 0.72, 1.0);
-    draw_text_clip(cr, SETTINGS_CX, 66, SETTINGS_CW, 12.0, descs[s->tab]);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
-    cairo_rectangle(cr, SETTINGS_CX, 78.5, SETTINGS_CW, 1);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    draw_text_clip(cr, SETTINGS_CX, 68, SETTINGS_CW, 12.0, descs[s->tab]);
+    cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
+    cairo_rectangle(cr, SETTINGS_CX, 80.5, SETTINGS_CW, 1);
     cairo_fill(cr);
 
     const WdSettingWidget *apply = &s->widgets[WD_SK_BTN_APPLY];
@@ -1864,9 +1782,9 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     }
     if (fmsg) {
         if (fgreen)
-            cairo_set_source_rgba(cr, 0.45, 0.80, 0.62, 1.0);
+            cairo_set_source_rgba(cr, M3_TERTIARY);
         else
-            cairo_set_source_rgba(cr, 0.96, 0.76, 0.42, 1.0);
+            cairo_set_source_rgba(cr, M3_PRIMARY);
         cairo_new_sub_path(cr);
         cairo_arc(cr, SETTINGS_CX + 4, SETTINGS_FOOTER_Y + 17, 3.2, 0, 2 * M_PI);
         cairo_fill(cr);
@@ -1894,19 +1812,19 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
     bool exp = (s->browse_mode == WD_BROWSE_EXPORT);
     bool iconfile = (s->browse_mode == WD_BROWSE_ICON_FILE);
     text_set_font(cr, 21.0, 1);
-    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
     text_draw(cr, 28, 44, imp ? "导入配置"
                               : (exp ? "导出配置"
                                      : (iconfile ? "选择图标文件"
                                                  : "选择图标包")));
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.60, 0.64, 0.72, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     text_draw(cr, 28, 66, imp ? "选择要导入的配置文件"
                               : (exp ? "选择目录并输入文件名"
                                      : (iconfile
                                             ? "选择 PNG / SVG / XPM 图标文件"
                                             : "选择包含 SVG / PNG 图标文件的目录")));
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+    cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
     cairo_rectangle(cr, 28, 78.5, SETTINGS_W - 56, 1);
     cairo_fill(cr);
 
@@ -1914,13 +1832,13 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
     const WdSettingWidget *up = &s->widgets[WD_SK_BTN_BROWSE_UP];
     int path_w = up->x - 8 - 28;
     rounded_rect(cr, 28.5, 88.5, path_w - 1, 33, 8);
-    cairo_set_source_rgba(cr, 0, 0, 0, 0.25);
+    cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+    cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
     text_set_font(cr, 13.0, 0);
-    cairo_set_source_rgba(cr, 0.92, 0.93, 0.97, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
     draw_path_tail(cr, 38, 110, path_w - 20, 13.0, s->browse_dir);
 
     draw_button(cr, up->x, up->y, up->w, up->h, "上一级",
@@ -1935,27 +1853,27 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
         bool sel = (idx == s->browse_selected);
         bool hov = (s->hover == WD_SK_BROWSE_ROW_BASE + r);
         if (sel) {
-            rounded_rect(cr, row->x, row->y, row->w, row->h, 6);
-            cairo_set_source_rgba(cr, 0.24, 0.53, 0.99, 0.25);
+            rounded_rect(cr, row->x, row->y, row->w, row->h, row->h / 2.0);
+            cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
             cairo_fill(cr);
         } else if (hov) {
-            rounded_rect(cr, row->x, row->y, row->w, row->h, 6);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+            rounded_rect(cr, row->x, row->y, row->w, row->h, row->h / 2.0);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
             cairo_fill(cr);
         }
         const WdSettingsBrowseEntry *e = &s->browse_entries[idx];
         text_set_font(cr, 13.0, e->is_dir ? 1 : 0);
         if (e->is_dir)
-            cairo_set_source_rgba(cr, 0.72, 0.82, 1.0, 1.0);
+            cairo_set_source_rgba(cr, M3_PRIMARY);
         else
-            cairo_set_source_rgba(cr, 0.92, 0.93, 0.97, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE);
         char label[WD_SETTINGS_NAME_MAX + 4];
         snprintf(label, sizeof(label), "%s%s", e->name, e->is_dir ? "/" : "");
         draw_text_clip(cr, row->x + 10, row->y + 20, row->w - 20, 13.0, label);
     }
     if (s->browse_count == 0) {
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.6, 0.62, 0.68, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
         text_draw(cr, 38, 162, "（此目录没有可选择的项目）");
     }
 
@@ -1969,7 +1887,7 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
     int fy = 440;
     if (exp) {
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
         text_draw(cr, 28, fy + 20, "文件名");
         const WdSettingWidget *nb = &s->widgets[WD_SK_BROWSE_NAME];
         draw_text_field(cr, nb->x, nb->y, nb->w, nb->h, s->export_name,
@@ -1977,18 +1895,18 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
     } else if (imp || iconfile) {
         text_set_font(cr, 12.0, 0);
         if (s->browse_selected >= 0 && s->browse_selected < s->browse_count) {
-            cairo_set_source_rgba(cr, 0.86, 0.88, 0.95, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE);
             char label[WD_SETTINGS_NAME_MAX + 32];
             snprintf(label, sizeof(label), "已选择：%s",
                      s->browse_entries[s->browse_selected].name);
             draw_text_clip(cr, 28, fy + 20, 440, 12.0, label);
         } else {
-            cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+            cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
             text_draw(cr, 28, fy + 20, "未选择文件");
         }
     } else {
         text_set_font(cr, 12.0, 0);
-        cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
         text_draw(cr, 28, fy + 20, "将把当前所在目录设为自定义图标包");
     }
 
@@ -2015,51 +1933,26 @@ static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
 
     settings_layout(s);
 
-    /* Rounded translucent panel with a subtle mesh gradient. */
+    /* Material 3 flat surface with a tonal navigation drawer. */
     cairo_save(cr);
-    rounded_rect(cr, 0, 0, w, h, 14);
+    rounded_rect(cr, 0, 0, w, h, 20);
     cairo_clip(cr);
-    cairo_pattern_t *g = cairo_pattern_create_linear(0, 0, w, h);
-    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.13, 0.135, 0.17, 0.985);
-    cairo_pattern_add_color_stop_rgba(g, 0.55, 0.085, 0.09, 0.115, 0.985);
-    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.055, 0.06, 0.08, 0.985);
-    cairo_set_source(cr, g);
+    cairo_set_source_rgba(cr, M3_SURFACE);
     cairo_paint(cr);
-    cairo_pattern_destroy(g);
 
-    cairo_pattern_t *glow =
-        cairo_pattern_create_radial(w * 0.82, -60, 0, w * 0.82, -60, w * 0.60);
-    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.22, 0.45, 1.0, 0.16);
-    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.22, 0.45, 1.0, 0.0);
-    cairo_set_source(cr, glow);
-    cairo_paint(cr);
-    cairo_pattern_destroy(glow);
-    glow = cairo_pattern_create_radial(w * 0.25, h * 1.08, 0, w * 0.25,
-                                       h * 1.08, w * 0.55);
-    cairo_pattern_add_color_stop_rgba(glow, 0.0, 0.55, 0.28, 0.85, 0.08);
-    cairo_pattern_add_color_stop_rgba(glow, 1.0, 0.55, 0.28, 0.85, 0.0);
-    cairo_set_source(cr, glow);
-    cairo_paint(cr);
-    cairo_pattern_destroy(glow);
-
-    /* Sidebar: slightly lighter, translucent column (main view only). */
     if (s->browse_mode == WD_BROWSE_NONE) {
-        g = cairo_pattern_create_linear(0, 0, 0, h);
-        cairo_pattern_add_color_stop_rgba(g, 0.0, 0.15, 0.16, 0.20, 0.60);
-        cairo_pattern_add_color_stop_rgba(g, 1.0, 0.08, 0.09, 0.115, 0.60);
-        cairo_set_source(cr, g);
+        cairo_set_source_rgba(cr, M3_SURFACE_CONT);
         cairo_rectangle(cr, 0, 0, SETTINGS_SIDEBAR_W, h);
         cairo_fill(cr);
-        cairo_pattern_destroy(g);
-        cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+        cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
         cairo_rectangle(cr, SETTINGS_SIDEBAR_W, 0, 1, h);
         cairo_fill(cr);
     }
     cairo_restore(cr);
 
     /* Window outline. */
-    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 14);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+    rounded_rect(cr, 0.5, 0.5, w - 1.0, h - 1.0, 20);
+    cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
@@ -2170,49 +2063,6 @@ void settings_render(WdSettings *s) {
 
 /* ---------------- open/close ---------------- */
 
-/* Output logical size used for placement/clamping. */
-static void settings_output_size(const WdSettings *s, int *ow, int *oh) {
-    int w = s->output ? s->output->logical_width : s->wl->output_width_logical;
-    int h = s->output ? s->output->logical_height
-                      : s->wl->output_height_logical;
-    if (w <= 0) w = 1700;
-    if (h <= 0) h = 1000;
-    *ow = w;
-    *oh = h;
-}
-
-/* Move the dialog to (left, top) on the output, clamped so it stays fully
- * visible. The layer surface is anchored top|left, so the position is applied
- * as its top/left margins (takes effect on the next wl_surface commit). */
-static void settings_set_pos(WdSettings *s, int left, int top) {
-    int ow, oh;
-    settings_output_size(s, &ow, &oh);
-    int w = s->width > 0 ? s->width : SETTINGS_W;
-    int h = s->height > 0 ? s->height : SETTINGS_H;
-    if (left > ow - w) left = ow - w;
-    if (top > oh - h) top = oh - h;
-    if (left < 0) left = 0;
-    if (top < 0) top = 0;
-    s->pos_left = left;
-    s->pos_top = top;
-    if (s->layer_surface) {
-        zwlr_layer_surface_v1_set_margin(s->layer_surface, s->pos_top, 0, 0,
-                                         s->pos_left);
-    }
-}
-
-/* Place the dialog centered on the output. */
-static void settings_place(WdSettings *s) {
-    int w = s->width > 0 ? s->width : SETTINGS_W;
-    int h = s->height > 0 ? s->height : SETTINGS_H;
-    int ow, oh;
-    settings_output_size(s, &ow, &oh);
-    uint32_t anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
-                      ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
-    zwlr_layer_surface_v1_set_anchor(s->layer_surface, anchor);
-    settings_set_pos(s, (ow - w) / 2, (oh - h) / 2);
-}
-
 void settings_open(WdSettings *s, WdOutput *output) {
     if (s->visible) return;
     if (output) s->output = output;
@@ -2236,9 +2086,6 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->height = h;
     s->hover = -1;
     s->drag = -1;
-    s->dragging = false;
-    s->drag_grab_x = 0;
-    s->drag_grab_y = 0;
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
@@ -2264,10 +2111,10 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->widget_page = 0;
     s->status[0] = '\0';
 
-    settings_place(s);
-    zwlr_layer_surface_v1_set_size(s->layer_surface, (uint32_t)w, (uint32_t)h);
     s->visible = true;
-    wl_surface_commit(s->surface);
+    /* The initial commit (in settings_create_surface) triggers the xdg
+     * configure event; the window is rendered from its configure handler. */
+    update_check_async(false);
 }
 
 void settings_close(WdSettings *s) {
@@ -2276,7 +2123,6 @@ void settings_close(WdSettings *s) {
     s->has_pointer = false;
     s->hover = -1;
     s->drag = -1;
-    s->dragging = false;
     s->edit_kind = WD_SK_COUNT;
     s->edit_cursor = 0;
     s->edit_buf[0] = '\0';
@@ -2341,7 +2187,6 @@ void settings_handle_leave(WdSettings *s) {
     if (!s->visible) return;
     s->has_pointer = false;
     s->drag = -1;
-    s->dragging = false;
     if (s->hover != -1) { s->hover = -1; settings_render(s); }
 }
 
@@ -2349,26 +2194,6 @@ void settings_handle_motion(WdSettings *s, int x, int y) {
     if (!s->visible) return;
     s->pointer_x = x;
     s->pointer_y = y;
-
-    /* Window drag: the input layer is a fixed fullscreen surface, so `x`/`y`
-     * are stable dialog-local coordinates derived from output coordinates
-     * (main.c subtracts pos_left/pos_top). Keeping the grab offset therefore
-     * cannot feed back into the compositor's asynchronous margin updates. */
-    if (s->dragging) {
-        int out_x = s->pos_left + x;
-        int out_y = s->pos_top + y;
-        settings_set_pos(s, out_x - s->drag_grab_x, out_y - s->drag_grab_y);
-        /* Keep the stored pointer position consistent with the new window
-         * position (e.g. a subsequent button release/click without motion). */
-        s->pointer_x = out_x - s->pos_left;
-        s->pointer_y = out_y - s->pos_top;
-        if (s->surface) wl_surface_commit(s->surface);
-        if (s->hover != -1) {
-            s->hover = -1;
-            settings_render(s);
-        }
-        return;
-    }
 
     settings_layout(s);
 
@@ -2446,19 +2271,11 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
 
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (wd == WD_SK_COUNT) {
-            int dw = s->width > 0 ? s->width : SETTINGS_W;
-            int dh = s->height > 0 ? s->height : SETTINGS_H;
-            if (x < 0 || y < 0 || x >= dw || y >= dh) {
-                /* The fullscreen input layer catches clicks anywhere; a
-                 * click outside the dialog dismisses it without applying. */
-                settings_close(s);
-                return true;
-            }
-            /* Empty area (title bar / background): start dragging the dialog.
-             * A simple click without motion keeps the dialog open. */
-            s->dragging = true;
-            s->drag_grab_x = x;
-            s->drag_grab_y = y;
+            /* Empty area / title bar: let the window manager move the dialog
+             * (normal xdg-shell window; works with tiling compositors). */
+            if (s->xdg_toplevel && s->input_serial)
+                xdg_toplevel_move(s->xdg_toplevel, s->wl->seat,
+                                  s->input_serial);
             s->export_editing = false;
             s->launcher_edit_field = 0;
             s->icon_edit_field = 0;
@@ -2704,8 +2521,9 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             char dn[WD_SETTINGS_NAME_MAX] = "", di[WD_SETTINGS_NAME_MAX] = "";
             if (app_detect_command(s->l_cmd, dn, sizeof(dn), di, sizeof(di))) {
                 if (dn[0]) copy_str(s->l_name, sizeof(s->l_name), dn);
-                if (di[0]) copy_str(s->l_icon, sizeof(s->l_icon), di);
-                set_status(s, true, "已自动填入名称与图标");
+                /* Launchers use Waydock's built-in launcher icon by default. */
+                s->l_icon[0] = '\0';
+                set_status(s, true, "已自动填入名称（使用默认启动器图标）");
             } else {
                 set_status(s, false, "请先填写命令");
             }
@@ -2775,6 +2593,13 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             break;
         case WD_SK_BTN_ABOUT_GITHUB:
             spawn_url(WAYDOCK_GITHUB_URL);
+            break;
+        case WD_SK_BTN_ABOUT_UPDATE:
+            if (update_available() && update_latest_url())
+                spawn_url(update_latest_url());
+            else
+                update_check_async(true);
+            settings_render(s);
             break;
         case WD_SK_BTN_BROWSE_UP:
             browse_go_up(s);
@@ -2872,7 +2697,6 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             break;
         }
     } else { /* release */
-        s->dragging = false;
         if (s->drag >= 0) {
             s->drag = -1;
             if (s->on_change) s->on_change(s->on_change_userdata, false);

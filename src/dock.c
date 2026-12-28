@@ -18,6 +18,7 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 #include "menu.h"
 #include "text.h"
+#include "update.h"
 
 #include <linux/input-event-codes.h>
 
@@ -237,8 +238,18 @@ static void dock_split_launcher(const char *entry, char *name, size_t name_sz,
 /* Load an icon for a launcher item: a path or an icon name. */
 static cairo_surface_t *dock_load_launcher_icon(Dock *dock,
                                                 const char *icon_name) {
-    if (!icon_name || !*icon_name) return NULL;
-    return dock_load_icon_spec(dock, icon_name);
+    /* All launchers share the built-in launcher mark by default. Only an
+     * explicit image path (or a filename with an image extension) overrides
+     * it; auto-detected icon-theme names are intentionally ignored. */
+    if (icon_name && *icon_name &&
+        (strchr(icon_name, '/') || g_str_has_suffix(icon_name, ".png") ||
+         g_str_has_suffix(icon_name, ".svg") ||
+         g_str_has_suffix(icon_name, ".xpm"))) {
+        cairo_surface_t *custom = dock_load_icon_spec(dock, icon_name);
+        if (custom) return custom;
+    }
+    return icon_load_builtin("waydock-launcher",
+                             dock->cfg->icon_size * dock_scale(dock));
 }
 
 int dock_find_item_by_app_id(Dock *dock, const char *app_id) {
@@ -341,7 +352,8 @@ void dock_rebuild_items(Dock *dock) {
                 char dn[128] = "", di[256] = "";
                 if (app_detect_command(cmd, dn, sizeof(dn), di, sizeof(di))) {
                     if (!name[0]) g_strlcpy(name, dn, sizeof(name));
-                    if (!icon[0]) g_strlcpy(icon, di, sizeof(icon));
+                    /* Launchers use the built-in launcher icon by default;
+                     * only an explicit image path in the config overrides it. */
                 }
             }
             if (!name[0]) g_strlcpy(name, cmd, sizeof(name));
@@ -1114,9 +1126,9 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     cairo_arc(cr, xx + r, yy + hh - r, r, M_PI_2, M_PI);
     cairo_arc(cr, xx + r, yy + r, r, M_PI, 3 * M_PI_2);
     cairo_close_path(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.08);
+    cairo_set_source_rgba(cr, 0.157, 0.165, 0.169, 0.88);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.16);
+    cairo_set_source_rgba(cr, 0.267, 0.278, 0.275, 0.85);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
@@ -1199,11 +1211,11 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
             snprintf(bottom, sizeof(bottom), "%s", "--");
     }
     double cx = x + w / 2.0;
-    cairo_set_source_rgba(cr, 0.78, 0.84, 0.95, 0.85);
+    cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 0.95);
     text_set_font(cr, 9.0, 0);
     double tw = text_width(9.0, top);
     text_draw(cr, cx - tw / 2.0, y + h * 0.36, top);
-    cairo_set_source_rgba(cr, 0.96, 0.97, 1.0, 1.0);
+    cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 1.0);
     text_set_font(cr, 12.5, 1);
     tw = text_width(12.5, bottom);
     text_draw(cr, cx - tw / 2.0, y + h * 0.76, bottom);
@@ -1347,14 +1359,11 @@ static void dock_paint_pill(cairo_t *cr, double cx, double cy,
     double px = cx - pw / 2.0, py = cy - ph / 2.0;
     double maxw = 0;
     (void)maxw;
-    dock_icon_round_rect(cr, px, py, pw, ph, ph / 2.0);
-    cairo_set_source_rgba(cr, 0.07, 0.08, 0.11, 0.92);
-    cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
+    dock_icon_round_rect(cr, px, py, pw, ph, 6.0);
+    cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 0.98);
+    cairo_fill(cr);
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.96, 0.97, 1.0, 1.0);
+    cairo_set_source_rgba(cr, 0.118, 0.122, 0.125, 1.0);
     text_draw(cr, px + 9.0, py + ph / 2.0 + 4.5, text);
 }
 
@@ -1372,10 +1381,10 @@ static bool dock_drag_outside(const Dock *dock, int x, int y) {
 }
 
 static void dock_paint_placeholder(cairo_t *cr, const WdDockItem *it) {
-    dock_icon_round_rect(cr, it->x - 2, it->y - 2, it->w + 4, it->h + 4, 11);
-    cairo_set_source_rgba(cr, 0.35, 0.62, 1.0, 0.12);
+    dock_icon_round_rect(cr, it->x - 2, it->y - 2, it->w + 4, it->h + 4, 12);
+    cairo_set_source_rgba(cr, 0.659, 0.780, 0.980, 0.14);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.45, 0.70, 1.0, 0.60);
+    cairo_set_source_rgba(cr, 0.659, 0.780, 0.980, 0.75);
     cairo_set_line_width(cr, 1.5);
     cairo_stroke(cr);
 }
@@ -1435,9 +1444,9 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
         /* hover highlight */
         if (hovered) {
             cairo_save(cr);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.15);
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, cx, cy, it->w / 2.0 + 4, 0, 2 * M_PI);
+            dock_icon_round_rect(cr, it->x - 2, it->y - 2, it->w + 4,
+                                 it->h + 4, 12);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
             cairo_fill(cr);
             cairo_restore(cr);
         }
@@ -1845,6 +1854,13 @@ static void dock_show_dock_menu(Dock *dock, int sx, int sy) {
                      : (WdCtxItem){"编辑 Dock", WD_CTX_DOCK_EDIT, true};
     items[n++] = (WdCtxItem){"添加小组件…", WD_CTX_ADD_WIDGET, true};
     items[n++] = (WdCtxItem){"在末尾添加分隔线", WD_CTX_DIV_ADD_END, true};
+    if (update_available()) {
+        static char update_label[128];
+        snprintf(update_label, sizeof(update_label),
+                 "发现新版本 %s（打开下载页）",
+                 update_latest_version() ? update_latest_version() : "");
+        items[n++] = (WdCtxItem){update_label, WD_CTX_OPEN_RELEASE, true};
+    }
     items[n++] = (WdCtxItem){"设置", WD_CTX_SETTINGS, true};
     items[n++] = (WdCtxItem){"退出 Waydock", WD_CTX_QUIT, true};
     if (dock->menu->output != dock->output)
@@ -2169,18 +2185,10 @@ bool dock_tick(Dock *dock) {
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
 
-        /* Hover magnification: hovered icon grows, neighbours slightly. */
+        /* Hover magnification is intentionally disabled: Material Design
+         * docks use a state-layer highlight instead of scaling icons. Keep
+         * anim_scale settling to 1.0 for compatibility with old state. */
         double target = 1.0;
-        if (!dock->edit_mode && dock->cfg->animations &&
-            it->source != WD_ITEM_DIVIDER &&
-            dock->has_pointer && dock->hover_index >= 0) {
-            int d = i - dock->hover_index;
-            if (d < 0) d = -d;
-            if (d == 0)
-                target = 1.22;
-            else if (d == 1)
-                target = 1.08;
-        }
         double cur = it->anim_scale > 0.001 ? it->anim_scale : 1.0;
         double diff = target - cur;
         if (fabs(diff) > 0.002) {

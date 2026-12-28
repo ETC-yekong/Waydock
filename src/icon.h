@@ -42,4 +42,7 @@ void icon_theme_free(WdIconTheme *theme);
 /* Load an image from an arbitrary path (PNG or SVG), scaled to `size`. */
 cairo_surface_t *icon_load_path(const char *path, int size);
 
+/* Load a built-in vector icon by name (e.g. "waydock-launcher"). */
+cairo_surface_t *icon_load_builtin(const char *name, int size);
+
 #endif

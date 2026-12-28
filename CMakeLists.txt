@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(waydock VERSION 0.1.1 LANGUAGES C)
+project(waydock VERSION 0.1.2 LANGUAGES C)
 
-set(WAYDOCK_VERSION "0.1.1-dev")
+set(WAYDOCK_VERSION "0.1.2-dev")
 add_compile_definitions(WAYDOCK_VERSION="${WAYDOCK_VERSION}")
 
 set(CMAKE_C_STANDARD 11)
@@ -61,6 +61,7 @@ set(SOURCES
     src/toplevel.c
     src/config.c
     src/text.c
+    src/update.c
     ${PROTO_SRCS}
 )
 

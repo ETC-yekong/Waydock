@@ -7,7 +7,7 @@
 <p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
 <p align="center">
-  <strong>当前版本：0.1.1-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+  <strong>当前版本：0.1.2-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
 </p>
 
 ---
@@ -33,6 +33,7 @@ Waydock 是一个用 C 编写的原生 Wayland Dock，通过 `wlr-layer-shell` �
 ### Dock 与窗口
 
 - 固定应用、自定义启动项与运行中应用
+- 所有启动项默认使用内置启动器图标；如需自定义，可在配置中填写图片路径
 - 通过 `foreign-toplevel` 协议显示运行中的窗口并支持点击激活
 - 同一应用有多个窗口时，点击图标弹出窗口选择菜单
 - 窗口数量角标（1 个为圆点，2/3/4+ 为数字）
@@ -69,12 +70,14 @@ Waydock 是一个用 C 编写的原生 Wayland Dock，通过 `wlr-layer-shell` �
 - 背景效果：纯色、亚克力、毛玻璃、液态玻璃
 - 图标主题（freedesktop 主题规范，支持 symbolic / full）、自定义图标包
 - 为单个应用覆盖自定义图标（图片路径或图标包内图标名）
-- 图标动画（悬停放大 / 启动跳动）、可调圆角、尺寸与边距
-- 品牌 Logo 与统一的深色设置界面
+- 图标动画（启动跳动）、可调圆角、尺寸与边距
+- 品牌 Logo 与 Material Design 3 风格的设置、菜单和 Dock 组件外观
 
 ### 设置界面
 
 右键 Dock 项目或空白处选择「设置」打开。设置支持草稿模式、实时预览、应用后保存，未应用退出会自动还原；还可以直接打开配置文件所在目录、导入/导出配置。
+
+设置界面是普通的 Wayland 窗口（`xdg-shell`），可被窗口管理器管理、默认以浮动窗口打开并支持拖动/聚焦；界面采用 Material Design 3 配色与控件。关于页会显示版本、作者、许可证、GitHub 仓库，以及检查 GitHub Release 的更新状态，发现新版本时可以一键打开下载页。
 
 设置页签包括：
 
@@ -181,7 +184,7 @@ Dock 显示的条目由 `[layout]` 段按顺序定义：
 
 ```ini
 [layout]
-entry = launcher|终端|utilities-terminal|kitty
+entry = launcher|终端||kitty
 entry = widget|clock
 entry = widget|date
 entry = widget|cpu
@@ -196,7 +199,7 @@ entry = widget|trash
 | 格式 | 说明 |
 |---|---|
 | `app|<id>` | 固定应用；`id` 可以是 `.desktop` 文件 ID、`.desktop` 路径或应用 ID |
-| `launcher|<名称>|<图标>|<命令>` | 自定义启动项 |
+| `launcher|<名称>|<图标>|<命令>` | 自定义启动项；`图标` 留空或非图片路径时使用内置启动器图标，填写图片路径可覆盖 |
 | `widget|<类型>` | 内置小组件，类型见上表 |
 | `divider` | 分隔线 |
 
@@ -231,6 +234,7 @@ src/
   menu.c        窗口选择菜单与右键菜单
   settings.c    设置窗口（草稿、预览、配置页、关于页）
   logo.c        Wave + Dock 矢量 Logo
+  update.c      GitHub Release 更新检测与版本比较
   app.c         .desktop 解析与应用启动
   icon.c        图标主题 / 图标包 / PNG / SVG 加载
   toplevel.c    foreign-toplevel 窗口管理

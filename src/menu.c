@@ -491,18 +491,18 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     cairo_paint(cr);
     cairo_restore(cr);
 
-    /* rounded panel */
-    double r = 10;
+    /* Material 3 menu surface */
+    double r = 12;
     cairo_new_sub_path(cr);
     cairo_arc(cr, w - r, r, r, -M_PI_2, 0);
     cairo_arc(cr, w - r, h - r, r, 0, M_PI_2);
     cairo_arc(cr, r, h - r, r, M_PI_2, M_PI);
     cairo_arc(cr, r, r, r, M_PI, 3 * M_PI_2);
     cairo_close_path(cr);
-    cairo_set_source_rgba(cr, 0.12, 0.12, 0.17, 0.96);
+    cairo_set_source_rgba(cr, 0.157, 0.165, 0.169, 0.98);
     cairo_fill_preserve(cr);
-    cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 0.9);
-    cairo_set_line_width(cr, 1.5);
+    cairo_set_source_rgba(cr, 0.267, 0.278, 0.275, 0.9);
+    cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
 
     text_set_font(cr, 13.0, 0);
@@ -512,14 +512,18 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
         for (int i = 0; i < m->ctx_count; i++) {
             double y = MENU_PAD + i * MENU_ROW_H;
             if (i == m->hover_index && m->has_pointer) {
-                cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
-                cairo_rectangle(cr, 4, y, w - 8, MENU_ROW_H);
+                double hr = (MENU_ROW_H - 4) / 2.0;
+                cairo_new_sub_path(cr);
+                cairo_arc(cr, 4 + hr, y + 2 + hr, hr, M_PI_2, 3 * M_PI_2);
+                cairo_arc(cr, w - 4 - hr, y + 2 + hr, hr, -M_PI_2, M_PI_2);
+                cairo_close_path(cr);
+                cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
                 cairo_fill(cr);
             }
             cairo_set_source_rgba(cr,
-                                  m->ctx_items[i].enabled ? 0.92 : 0.45,
-                                  m->ctx_items[i].enabled ? 0.92 : 0.45,
-                                  m->ctx_items[i].enabled ? 0.95 : 0.5, 1.0);
+                                  m->ctx_items[i].enabled ? 0.890 : 0.42,
+                                  m->ctx_items[i].enabled ? 0.890 : 0.42,
+                                  m->ctx_items[i].enabled ? 0.890 : 0.43, 1.0);
             text_draw(cr, MENU_PAD + 10, y + MENU_ROW_H / 2.0 + 5,
                       m->ctx_items[i].label);
         }
@@ -532,13 +536,15 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
         double y = MENU_PAD + i * MENU_ROW_H;
 
         if (i == m->hover_index && m->has_pointer) {
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
-            cairo_rectangle(cr, 4, y, w - 8, MENU_ROW_H);
+            double hr = (MENU_ROW_H - 4) / 2.0;
+            (void)hr;
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
+            cairo_rectangle(cr, 4, y + 2, w - 8, MENU_ROW_H - 4);
             cairo_fill(cr);
         }
         /* active-window marker */
         if (t->activated) {
-            cairo_set_source_rgba(cr, 0.54, 0.71, 0.98, 1.0);
+            cairo_set_source_rgba(cr, 0.659, 0.780, 0.980, 1.0);
             cairo_new_sub_path(cr); /* no stray line from a stale point */
             cairo_arc(cr, 12, y + MENU_ROW_H / 2.0, 3.5, 0, 2 * M_PI);
             cairo_fill(cr);
@@ -560,7 +566,7 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
                 len -= 2;
             }
         }
-        cairo_set_source_rgba(cr, 0.92, 0.92, 0.95, 1.0);
+        cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 1.0);
         text_draw(cr, 24, y + MENU_ROW_H / 2.0 + 5, disp);
     }
 }

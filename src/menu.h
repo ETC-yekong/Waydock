@@ -31,6 +31,7 @@ typedef enum {
     WD_CTX_DOCK_EDIT,      /* toggle dock edit mode */
     WD_CTX_ITEM_REMOVE,    /* remove this layout item (widget/launcher/...) */
     WD_CTX_ADD_WIDGET,     /* open settings on the widgets page */
+    WD_CTX_OPEN_RELEASE,   /* open the latest GitHub release page */
 } WdCtxAction;
 
 /* A single context-menu entry. */

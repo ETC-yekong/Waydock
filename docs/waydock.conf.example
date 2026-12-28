@@ -35,16 +35,16 @@ theme-size = 48
 show-running = true          # 显示未写入 [layout] 的运行中应用
 show-window-count = true     # 图标右下角显示窗口数量
 click-activate = true        # 点击运行中的应用时激活已有窗口
-animations = true            # 悬停放大 / 启动跳动动画
+animations = true            # 启动跳动动画（悬停不再放大图标）
 # show-pinned = false        # 旧版开关，现由 [layout] 管理固定条目
 
 [layout]
 # Dock 中条目的顺序。支持以下格式:
 #   app|<.desktop id 或路径>
-#   launcher|<名称>|<图标>|<命令>
+#   launcher|<名称>|<图标>|<命令>   （图标留空 = 内置启动器图标；可填图片路径覆盖）
 #   widget|<组件类型>
 #   divider
-entry = launcher|终端|utilities-terminal|kitty
+entry = launcher|终端||kitty
 entry = widget|clock
 entry = widget|date
 entry = widget|cpu
