@@ -7,7 +7,7 @@
 <p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
 <p align="center">
-  <strong>当前版本：0.1.4-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+  <strong>当前版本：0.1.5-dev</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
 </p>
 
 ---
@@ -50,24 +50,20 @@ Waydock 是一个用 C 编写的原生 Wayland Dock，通过 `wlr-layer-shell` �
 - 右键分隔线可删除；右键图标/启动器/组件可在左侧或右侧添加分隔线
 - 右键组件、启动器可「从 Dock 移除」
 - 右键 Dock 空白处可在末尾添加分隔线、打开设置或退出；「添加小组件…」直接打开设置的组件页
-- 内置 11 个小组件，每秒自动刷新
-- 点击小组件查看详情：系统性能组件打开系统监视面板，时钟/日期显示当前时间，回收站与下载文件夹列出内容，设置组件直接打开设置
+- 小组件合并为 5 个：时间日期、系统监视、回收站、下载文件夹、设置
+- 点击小组件查看详情：系统监视打开性能面板，时间日期显示当前时间，回收站与下载文件夹列出内容，设置组件直接打开设置
 - 默认在 Dock 最右侧加入「设置」组件，可在组件设置中添加、移除或重新排序
 - 回收站组件使用 macOS 风格的垃圾桶图标：空桶/满桶状态自动切换，点击查看内容，右键菜单可打开系统回收站
 
 | 组件类型 | 显示内容 |
 |---|---|
-| `clock` | 日期（月/日）与时间 |
-| `date` | 星期与日期 |
-| `cpu` | CPU 使用率 |
-| `mem` | 内存使用率 |
-| `disk` | 根分区使用率 |
-| `net` | 网络实时速率（非回环接口合计） |
-| `uptime` | 系统运行时间 |
-| `battery` | 电池电量，缺失时显示 `--` |
+| `datetime` | 时间日期：星期/月/日 + 时间 |
+| `sysmon` | 系统监视：CPU、内存、磁盘、网络、运行时间、电池每 3 秒轮换显示 |
 | `trash` | 回收站，空桶/满桶两种状态，点击列出回收站内容 |
 | `downloads` | 下载文件夹，显示项目数量，点击列出文件内容 |
 | `settings` | Waydock 设置入口，默认放在最右侧 |
+
+旧配置中的 `clock` / `date` 会自动合并为 `datetime`，`cpu` / `mem` / `disk` / `net` / `uptime` / `battery` 会自动合并为 `sysmon`，并去除重复项。
 
 ### 外观
 
@@ -189,10 +185,8 @@ Dock 显示的条目由 `[layout]` 段按顺序定义：
 ```ini
 [layout]
 entry = launcher|终端||kitty
-entry = widget|clock
-entry = widget|date
-entry = widget|cpu
-entry = widget|mem
+entry = widget|datetime
+entry = widget|sysmon
 entry = divider
 entry = app|firefox
 entry = widget|trash

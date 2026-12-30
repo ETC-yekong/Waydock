@@ -222,6 +222,7 @@ void detail_fill(WdDetail *detail, int widget_kind) {
     switch (widget_kind) {
     case WD_WIDGET_CLOCK:
     case WD_WIDGET_DATE:
+    case WD_WIDGET_DATETIME:
         detail->mode = WD_DETAIL_CLOCK;
         snprintf(detail->title, sizeof(detail->title), "日期与时间");
         snprintf(detail->subtitle, sizeof(detail->subtitle),
@@ -288,6 +289,7 @@ void detail_fill(WdDetail *detail, int widget_kind) {
     case WD_WIDGET_NET:
     case WD_WIDGET_UPTIME:
     case WD_WIDGET_BATTERY:
+    case WD_WIDGET_SYSMON:
     default:
         detail->mode = WD_DETAIL_SYSTEM;
         snprintf(detail->title, sizeof(detail->title), "系统监视");

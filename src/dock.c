@@ -307,6 +307,8 @@ static int widget_kind_from_name(const char *name) {
     if (!strcmp(name, "trash")) return WD_WIDGET_TRASH;
     if (!strcmp(name, "settings")) return WD_WIDGET_SETTINGS;
     if (!strcmp(name, "downloads")) return WD_WIDGET_DOWNLOADS;
+    if (!strcmp(name, "datetime")) return WD_WIDGET_DATETIME;
+    if (!strcmp(name, "sysmon")) return WD_WIDGET_SYSMON;
     return -1;
 }
 
@@ -1325,6 +1327,30 @@ static void dock_paint_downloads_icon(cairo_t *cr, double x, double y,
     cairo_restore(cr);
 }
 
+static void dock_paint_datetime_icon(cairo_t *cr, double x, double y,
+                                     double w, double h) {
+    dock_paint_widget_tile(cr, x, y, w, h);
+    time_t now = time(NULL);
+    struct tm tmv;
+    localtime_r(&now, &tmv);
+    static const char *wdays[7] = { "周日", "周一", "周二", "周三",
+                                    "周四", "周五", "周六" };
+    char top[64], bottom[16];
+    snprintf(top, sizeof(top), "%02d/%02d %s", tmv.tm_mon + 1, tmv.tm_mday,
+             wdays[tmv.tm_wday % 7]);
+    strftime(bottom, sizeof(bottom), "%H:%M", &tmv);
+
+    double cx = x + w / 2.0;
+    cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 0.95);
+    text_set_font(cr, 8.5, 0);
+    double tw = text_width(8.5, top);
+    text_draw(cr, cx - tw / 2.0, y + h * 0.36, top);
+    cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 1.0);
+    text_set_font(cr, 12.5, 1);
+    tw = text_width(12.5, bottom);
+    text_draw(cr, cx - tw / 2.0, y + h * 0.76, bottom);
+}
+
 static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     double x = it->x, y = it->y, w = it->w, h = it->h;
     if (it->widget_kind == WD_WIDGET_TRASH) {
@@ -1337,6 +1363,25 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     }
     if (it->widget_kind == WD_WIDGET_DOWNLOADS) {
         dock_paint_downloads_icon(cr, x, y, w, h);
+        return;
+    }
+    if (it->widget_kind == WD_WIDGET_DATETIME) {
+        dock_paint_datetime_icon(cr, x, y, w, h);
+        return;
+    }
+    if (it->widget_kind == WD_WIDGET_SYSMON) {
+        int kinds[6];
+        int n = 0;
+        kinds[n++] = WD_WIDGET_CPU;
+        kinds[n++] = WD_WIDGET_MEM;
+        kinds[n++] = WD_WIDGET_DISK;
+        kinds[n++] = WD_WIDGET_NET;
+        kinds[n++] = WD_WIDGET_UPTIME;
+        if (widget_battery_percent() >= 0) kinds[n++] = WD_WIDGET_BATTERY;
+        int phase = (int)((dock_now_ms() / 3000ULL) % (uint64_t)n);
+        WdDockItem tmp = *it;
+        tmp.widget_kind = kinds[phase];
+        dock_paint_widget(cr, &tmp);
         return;
     }
     dock_paint_widget_tile(cr, x, y, w, h);
@@ -1435,7 +1480,9 @@ void dock_paint_widget_preview(cairo_t *cr, int kind, double x, double y,
     WdDockItem tmp;
     memset(&tmp, 0, sizeof(tmp));
     tmp.source = WD_ITEM_WIDGET;
-    tmp.widget_kind = kind;
+    /* Show a stable sample in settings previews; the dock tile itself cycles
+     * through all system metrics every three seconds. */
+    tmp.widget_kind = kind == WD_WIDGET_SYSMON ? WD_WIDGET_CPU : kind;
     tmp.x = (int)x;
     tmp.y = (int)y;
     tmp.w = (int)w;
@@ -1456,6 +1503,8 @@ static const char *widget_kind_label(int kind) {
     case WD_WIDGET_TRASH:   return "回收站";
     case WD_WIDGET_SETTINGS: return "设置";
     case WD_WIDGET_DOWNLOADS: return "下载文件夹";
+    case WD_WIDGET_DATETIME: return "时间日期";
+    case WD_WIDGET_SYSMON: return "系统监视";
     default:                return "小组件";
     }
 }

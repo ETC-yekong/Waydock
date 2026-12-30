@@ -187,6 +187,8 @@ static const char *widget_label_from_entry(const char *entry) {
     if (!strcmp(type, "trash")) return "回收站";
     if (!strcmp(type, "settings")) return "设置";
     if (!strcmp(type, "downloads")) return "下载文件夹";
+    if (!strcmp(type, "datetime")) return "时间日期";
+    if (!strcmp(type, "sysmon")) return "系统监视";
     return type;
 }
 
@@ -741,7 +743,7 @@ static void search_compute(WdSettings *s) {
         { "背景效果", "effect acrylic frosted liquid 背景 效果 亚克力 毛玻璃 液态玻璃", TAB_APPEARANCE },
         { "主题色", "accent color theme 主题 颜色 配色 主题色", TAB_APPEARANCE },
         { "图标包", "icon pack theme 图标包 图标 主题", TAB_APPEARANCE },
-        { "小组件与分区", "widget clock cpu mem disk net battery trash settings downloads divider 组件 小组件 时钟 日期 内存 磁盘 网络 电池 回收站 设置 下载 分区 分隔线", TAB_WIDGETS },
+        { "小组件与分区", "widget datetime sysmon clock date cpu mem disk net battery trash settings downloads divider 组件 小组件 时间 日期 时钟 系统 监视 性能 内存 磁盘 网络 电池 回收站 设置 下载 分区 分隔线", TAB_WIDGETS },
         { "自定义应用图标", "icon override custom 图标 覆盖 自定义", TAB_ICONS },
         { "启动器与命令", "launcher command 启动 启动器 命令 图标", TAB_LAUNCHER },
         { "配置文件导入导出", "config import export 配置 导入 导出 文件", TAB_GENERAL },
@@ -835,26 +837,23 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_ICON_PACK, x, 422, 200, 34);
         set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, 422, 110, 34);
     } else if (s->tab == TAB_WIDGETS) {
-        int rw = (cw - 3 * 8) / 4;
-        const int wbtns[11] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
-                                WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
-                                WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                                WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
-                                WD_SK_BTN_W_TRASH, WD_SK_BTN_W_SETTINGS,
-                                WD_SK_BTN_W_DOWNLOADS };
-        for (int i = 0; i < 11; i++)
+        int rw = (cw - 2 * 8) / 3;
+        const int wbtns[5] = { WD_SK_BTN_W_DATETIME, WD_SK_BTN_W_SYSMON,
+                               WD_SK_BTN_W_TRASH, WD_SK_BTN_W_DOWNLOADS,
+                               WD_SK_BTN_W_SETTINGS };
+        for (int i = 0; i < 5; i++)
             set_widget(s, (WdSettingWidgetKind)wbtns[i],
-                       x + (i % 4) * (rw + 8), 122 + (i / 4) * 58, rw, 52);
-        set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 324, 60, 24);
-        set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 324, 60, 24);
+                       x + (i % 3) * (rw + 8), 122 + (i / 3) * 58, rw, 52);
+        set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 280, 60, 24);
+        set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 280, 60, 24);
         for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_ROW_BASE + r),
-                       x, 348 + r * 36, cw - 56, 32);
+                       x, 304 + r * 36, cw - 56, 32);
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_DEL_BASE + r),
-                       x + cw - 50, 348 + r * 36 + 3, 48, 26);
+                       x + cw - 50, 304 + r * 36 + 3, 48, 26);
         }
-        set_widget(s, WD_SK_BTN_DIV_ADD, x, 526, 130, 32);
-        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 526, 140, 32);
+        set_widget(s, WD_SK_BTN_DIV_ADD, x, 482, 130, 32);
+        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 482, 140, 32);
     } else if (s->tab == TAB_ICONS) {
         set_widget(s, WD_SK_I_APP, x + 56, 122, cw - 56, 30);
         set_widget(s, WD_SK_I_ICON, x + 56, 160, cw - 56 - 86 - 8, 30);
@@ -1598,28 +1597,24 @@ static int widget_kind_from_entry(const char *entry) {
     if (!strcmp(t, "trash")) return WD_WIDGET_TRASH;
     if (!strcmp(t, "settings")) return WD_WIDGET_SETTINGS;
     if (!strcmp(t, "downloads")) return WD_WIDGET_DOWNLOADS;
+    if (!strcmp(t, "datetime")) return WD_WIDGET_DATETIME;
+    if (!strcmp(t, "sysmon")) return WD_WIDGET_SYSMON;
     return -1;
 }
 
 static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     int x = SETTINGS_CX, cw = SETTINGS_CW;
-    const int btns[11] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
-                           WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
-                           WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                           WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
-                           WD_SK_BTN_W_TRASH, WD_SK_BTN_W_SETTINGS,
-                           WD_SK_BTN_W_DOWNLOADS };
-    const int kinds[11] = { WD_WIDGET_CLOCK, WD_WIDGET_DATE, WD_WIDGET_CPU,
-                            WD_WIDGET_MEM, WD_WIDGET_DISK, WD_WIDGET_NET,
-                            WD_WIDGET_UPTIME, WD_WIDGET_BATTERY,
-                            WD_WIDGET_TRASH, WD_WIDGET_SETTINGS,
-                            WD_WIDGET_DOWNLOADS };
-    const char *labels[11] = { "时钟", "日期", "CPU", "内存", "磁盘",
-                               "网络", "运行时间", "电池", "回收站",
-                               "设置", "下载文件夹" };
-    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 214);
+    const int btns[5] = { WD_SK_BTN_W_DATETIME, WD_SK_BTN_W_SYSMON,
+                          WD_SK_BTN_W_TRASH, WD_SK_BTN_W_DOWNLOADS,
+                          WD_SK_BTN_W_SETTINGS };
+    const int kinds[5] = { WD_WIDGET_DATETIME, WD_WIDGET_SYSMON,
+                           WD_WIDGET_TRASH, WD_WIDGET_DOWNLOADS,
+                           WD_WIDGET_SETTINGS };
+    const char *labels[5] = { "时间日期", "系统监视", "回收站",
+                              "下载文件夹", "设置" };
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 170);
     draw_section(cr, x, 112, "添加组件");
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < 5; i++) {
         const WdSettingWidget *wd = &s->widgets[btns[i]];
         rounded_rect(cr, wd->x, wd->y, wd->w, wd->h, 12);
         if (s->hover == btns[i])
@@ -1636,8 +1631,8 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
 
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_W_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_W_NEXT];
-    draw_card(cr, SETTINGS_CARD_X, 318, SETTINGS_CARD_W, 184);
-    draw_section(cr, x, 338, "已添加组件");
+    draw_card(cr, SETTINGS_CARD_X, 274, SETTINGS_CARD_W, 184);
+    draw_section(cr, x, 294, "已添加组件");
     int total = layout_count_prefix(s->cfg, "widget|");
     if (total > WD_SETTINGS_WIDGET_ROWS) {
         draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
@@ -1648,7 +1643,7 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     if (total <= 0) {
         text_set_font(cr, 12.0, 0);
         cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-        text_draw(cr, x, 382, "还没有组件：点击上方预览卡片添加");
+        text_draw(cr, x, 338, "还没有组件：点击上方预览卡片添加");
     }
     int start = s->widget_page * WD_SETTINGS_WIDGET_ROWS;
     for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
@@ -1677,7 +1672,7 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
 
     const WdSettingWidget *dadd = &s->widgets[WD_SK_BTN_DIV_ADD];
     const WdSettingWidget *drem = &s->widgets[WD_SK_BTN_DIV_REM];
-    draw_card(cr, SETTINGS_CARD_X, 514, SETTINGS_CARD_W, 64);
+    draw_card(cr, SETTINGS_CARD_X, 470, SETTINGS_CARD_W, 64);
     draw_button(cr, dadd->x, dadd->y, dadd->w, dadd->h, "添加分隔线",
                 s->hover == WD_SK_BTN_DIV_ADD, true);
     draw_button(cr, drem->x, drem->y, drem->w, drem->h, "删除末尾分隔线",
@@ -2701,20 +2696,16 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             }
             break;
         /* ---- widgets / sections page ---- */
-        case WD_SK_BTN_W_CLOCK: case WD_SK_BTN_W_DATE:
-        case WD_SK_BTN_W_CPU: case WD_SK_BTN_W_MEM:
-        case WD_SK_BTN_W_DISK: case WD_SK_BTN_W_NET:
-        case WD_SK_BTN_W_UPTIME: case WD_SK_BTN_W_BAT:
-        case WD_SK_BTN_W_TRASH: case WD_SK_BTN_W_SETTINGS:
-        case WD_SK_BTN_W_DOWNLOADS: {
-            static const char *types[11] = {
-                "clock", "date",  "cpu", "mem", "disk", "net",
-                "uptime", "battery", "trash", "settings", "downloads"
+        case WD_SK_BTN_W_DATETIME: case WD_SK_BTN_W_SYSMON:
+        case WD_SK_BTN_W_TRASH: case WD_SK_BTN_W_DOWNLOADS:
+        case WD_SK_BTN_W_SETTINGS: {
+            static const char *types[5] = {
+                "datetime", "sysmon", "trash", "downloads", "settings"
             };
-            int k = wd - WD_SK_BTN_W_CLOCK;
+            int k = wd - WD_SK_BTN_W_DATETIME;
             char spec[64];
             snprintf(spec, sizeof(spec), "widget|%s", types[k]);
-            if (k == 9) s->cfg->settings_widget = true;
+            if (k == 4) s->cfg->settings_widget = true;
             if (config_layout_add(s->cfg, spec) == 0) {
                 mark_edited(s);
                 set_status(s, true, "已添加小组件：%s", widget_label_from_entry(spec));

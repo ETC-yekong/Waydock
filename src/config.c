@@ -293,6 +293,52 @@ static void migrate_legacy_layout(WaydockConfig *cfg) {
     }
 }
 
+/* Collapse the old single-metric widgets into the merged built-ins while
+ * keeping their first position in the layout:
+ *   clock/date -> datetime
+ *   cpu/mem/disk/net/uptime/battery -> sysmon
+ * Explicit datetime/sysmon entries are deduplicated against migrated ones. */
+static const char *merged_widget_entry(const char *entry) {
+    if (!entry || strncmp(entry, "widget|", 7) != 0) return NULL;
+    const char *t = entry + 7;
+    if (!strcmp(t, "clock") || !strcmp(t, "date") || !strcmp(t, "datetime"))
+        return "widget|datetime";
+    if (!strcmp(t, "cpu") || !strcmp(t, "mem") || !strcmp(t, "disk") ||
+        !strcmp(t, "net") || !strcmp(t, "uptime") ||
+        !strcmp(t, "battery") || !strcmp(t, "sysmon"))
+        return "widget|sysmon";
+    return NULL;
+}
+
+static void migrate_merged_widgets(WaydockConfig *cfg) {
+    if (!cfg || cfg->layout_count <= 0 || !cfg->layout) return;
+    char **out = calloc((size_t)cfg->layout_count, sizeof(char *));
+    if (!out) return;
+    bool have_datetime = false, have_sysmon = false;
+    int n = 0;
+    for (int i = 0; i < cfg->layout_count; i++) {
+        char *entry = cfg->layout[i];
+        const char *merged = merged_widget_entry(entry);
+        if (!merged) {
+            out[n++] = entry;
+            continue;
+        }
+        bool *seen = !strcmp(merged, "widget|datetime") ? &have_datetime
+                                                        : &have_sysmon;
+        if (*seen) {
+            free(entry);
+            continue;
+        }
+        *seen = true;
+        free(entry);
+        char *copy = strdup(merged);
+        if (copy) out[n++] = copy;
+    }
+    free(cfg->layout);
+    cfg->layout = out;
+    cfg->layout_count = n;
+}
+
 bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
     FILE *f = fopen(path, "r");
     if (!f) {
@@ -353,6 +399,7 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
     fclose(f);
     if (ok) {
         migrate_legacy_layout(cfg);
+        migrate_merged_widgets(cfg);
         config_ensure_settings_widget(cfg);
     }
     if (!ok && err) *err = errbuf;

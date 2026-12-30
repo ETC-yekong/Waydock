@@ -88,7 +88,7 @@ typedef struct {
     /* Canonical dock layout entries, in display order. Formats:
      *   app|<desktop id or app id>
      *   launcher|<name>|<icon>|<command>
-     *   widget|<clock|cpu|mem|battery>
+     *   widget|<datetime|sysmon|trash|downloads|settings>
      *   divider
      * Legacy [launchers]/[pinned] lists are migrated into this at load. */
     char **layout;

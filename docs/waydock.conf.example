@@ -47,28 +47,21 @@ settings-widget = true       # 自动在 Dock 最右侧加入「设置」组件
 #   widget|<组件类型>
 #   divider
 entry = launcher|终端||kitty
-entry = widget|clock
-entry = widget|date
-entry = widget|cpu
-entry = widget|mem
+entry = widget|datetime
+entry = widget|sysmon
 entry = divider
 entry = app|firefox
 entry = widget|trash
 entry = widget|settings
 
 # 可用组件类型:
-#   clock  日期 + 时间
-#   date   星期 + 日期
-#   cpu    CPU 使用率
-#   mem    内存使用率
-#   disk   根分区使用率
-#   net    网络实时速率
-#   uptime 系统运行时间
-#   battery 电池电量
+#   datetime 时间日期（星期/日期 + 时间）
+#   sysmon   系统监视（CPU/内存/磁盘/网络/运行时间/电池轮换）
 #   trash  回收站（空/满状态，点击查看内容）
 #   downloads 下载文件夹（显示数量，点击查看文件）
 #   settings  Waydock 设置（默认放在最右侧，点击打开设置）
-# 点击其他组件也会弹出详情；CPU/内存/磁盘/网络/电池打开系统监视面板。
+# 点击系统监视组件打开完整性能面板。
+# 旧组件名 clock/date/cpu/mem/disk/net/uptime/battery 会在加载时自动合并。
 
 # 旧版的 [pinned] / [launchers] 在加载时会自动迁移到 [layout]，
 # 迁移后旧列表会被清空；新配置建议只使用 [layout]。

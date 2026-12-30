@@ -35,6 +35,8 @@ typedef enum {
     WD_WIDGET_TRASH,
     WD_WIDGET_SETTINGS,
     WD_WIDGET_DOWNLOADS,
+    WD_WIDGET_DATETIME,  /* merged clock + date */
+    WD_WIDGET_SYSMON,    /* merged CPU / memory / disk / network / uptime / battery */
 } WdWidgetKind;
 
 /* Snapshot used by the click-through system monitor detail panel. */
