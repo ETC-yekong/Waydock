@@ -185,6 +185,8 @@ static const char *widget_label_from_entry(const char *entry) {
     if (!strcmp(type, "uptime")) return "运行时间";
     if (!strcmp(type, "battery")) return "电池";
     if (!strcmp(type, "trash")) return "回收站";
+    if (!strcmp(type, "settings")) return "设置";
+    if (!strcmp(type, "downloads")) return "下载文件夹";
     return type;
 }
 
@@ -739,10 +741,10 @@ static void search_compute(WdSettings *s) {
         { "背景效果", "effect acrylic frosted liquid 背景 效果 亚克力 毛玻璃 液态玻璃", TAB_APPEARANCE },
         { "主题色", "accent color theme 主题 颜色 配色 主题色", TAB_APPEARANCE },
         { "图标包", "icon pack theme 图标包 图标 主题", TAB_APPEARANCE },
-        { "小组件与分区", "widget clock cpu mem disk net battery trash divider 组件 小组件 时钟 日期 内存 磁盘 网络 电池 回收站 分区 分隔线", TAB_WIDGETS },
+        { "小组件与分区", "widget clock cpu mem disk net battery trash settings downloads divider 组件 小组件 时钟 日期 内存 磁盘 网络 电池 回收站 设置 下载 分区 分隔线", TAB_WIDGETS },
         { "自定义应用图标", "icon override custom 图标 覆盖 自定义", TAB_ICONS },
         { "启动器与命令", "launcher command 启动 启动器 命令 图标", TAB_LAUNCHER },
-        { "配置文件导入导出", "config import export 配置 导入 导出 文件", TAB_ABOUT },
+        { "配置文件导入导出", "config import export 配置 导入 导出 文件", TAB_GENERAL },
         { "更新检查", "update release github 更新 版本 检测 下载", TAB_ABOUT },
         { "关于 Waydock", "about author license github version 关于 作者 许可 版本", TAB_ABOUT },
     };
@@ -812,6 +814,9 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_SLIDER_ICON, x, 322, cw, 48);
         set_widget(s, WD_SK_SLIDER_PADDING, x, 378, cw, 48);
         set_widget(s, WD_SK_SLIDER_MARGIN, x, 434, cw, 48);
+        set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, 526, 170, 30);
+        set_widget(s, WD_SK_BTN_IMPORT, x + 180, 526, 120, 30);
+        set_widget(s, WD_SK_BTN_EXPORT, x + 310, 526, 120, 30);
     } else if (s->tab == TAB_BEHAVIOR) {
         static const int toggles[4] = { WD_SK_TOGGLE_RUNNING, WD_SK_TOGGLE_COUNT,
                                         WD_SK_TOGGLE_CLICK, WD_SK_TOGGLE_ANIM };
@@ -830,15 +835,16 @@ static void settings_layout(WdSettings *s) {
         set_widget(s, WD_SK_BTN_ICON_PACK, x, 422, 200, 34);
         set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, 422, 110, 34);
     } else if (s->tab == TAB_WIDGETS) {
-        int rw = (cw - 2 * 8) / 3;
-        const int wbtns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
-                               WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
-                               WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                               WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
-                               WD_SK_BTN_W_TRASH };
-        for (int i = 0; i < 9; i++)
+        int rw = (cw - 3 * 8) / 4;
+        const int wbtns[11] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+                                WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
+                                WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
+                                WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
+                                WD_SK_BTN_W_TRASH, WD_SK_BTN_W_SETTINGS,
+                                WD_SK_BTN_W_DOWNLOADS };
+        for (int i = 0; i < 11; i++)
             set_widget(s, (WdSettingWidgetKind)wbtns[i],
-                       x + (i % 3) * (rw + 8), 122 + (i / 3) * 58, rw, 52);
+                       x + (i % 4) * (rw + 8), 122 + (i / 4) * 58, rw, 52);
         set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 324, 60, 24);
         set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 324, 60, 24);
         for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
@@ -881,9 +887,6 @@ static void settings_layout(WdSettings *s) {
     } else if (s->tab == TAB_ABOUT) {
         set_widget(s, WD_SK_BTN_ABOUT_GITHUB, x, 326, 230, 32);
         set_widget(s, WD_SK_BTN_ABOUT_UPDATE, x + cw - 140, 392, 140, 32);
-        set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, 490, 170, 32);
-        set_widget(s, WD_SK_BTN_IMPORT, x + 180, 490, 120, 32);
-        set_widget(s, WD_SK_BTN_EXPORT, x + 310, 490, 120, 32);
     }
 }
 
@@ -1422,7 +1425,7 @@ static const uint32_t accent_presets[WD_SETTINGS_ACCENT_COUNT] = {
 static void paint_general_page(WdSettings *s, cairo_t *cr) {
     static const char *pos_labels[4] = { "底部", "顶部", "左侧", "右侧" };
     static const char *align_labels[3] = { "居中", "起始", "末尾" };
-    int x = SETTINGS_CX;
+    int x = SETTINGS_CX, cw = SETTINGS_CW;
 
     draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 132);
     draw_section(cr, x, 110, "停靠位置");
@@ -1455,6 +1458,25 @@ static void paint_general_page(WdSettings *s, cairo_t *cr) {
                     s->drag == kinds[i], s->edit_kind == kinds[i],
                     s->edit_buf, s->edit_cursor);
     }
+
+    draw_card(cr, SETTINGS_CARD_X, 496, SETTINGS_CARD_W, 102);
+    draw_section(cr, x, 514, "配置文件");
+    static const int ckinds[3] = { WD_SK_BTN_OPEN_CONFIG, WD_SK_BTN_IMPORT,
+                                   WD_SK_BTN_EXPORT };
+    static const char *clabels[3] = { "打开配置位置", "导入配置", "导出配置" };
+    for (int i = 0; i < 3; i++) {
+        const WdSettingWidget *wd = &s->widgets[ckinds[i]];
+        draw_button(cr, wd->x, wd->y, wd->w, wd->h, clabels[i],
+                    s->hover == ckinds[i], i == 1);
+    }
+    text_set_font(cr, 11.0, 0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    text_draw(cr, x, 573, "当前文件");
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    const char *cp = s->config_path[0] ? s->config_path
+                                       : config_default_write_path();
+    draw_path_tail(cr, x + 64, 573, cw - 64, 11.0, cp);
+    draw_status_line(cr, x, 591, cw, s->status, s->status_ok);
 }
 
 static void paint_behavior_page(WdSettings *s, cairo_t *cr) {
@@ -1574,25 +1596,30 @@ static int widget_kind_from_entry(const char *entry) {
     if (!strcmp(t, "uptime")) return WD_WIDGET_UPTIME;
     if (!strcmp(t, "battery")) return WD_WIDGET_BATTERY;
     if (!strcmp(t, "trash")) return WD_WIDGET_TRASH;
+    if (!strcmp(t, "settings")) return WD_WIDGET_SETTINGS;
+    if (!strcmp(t, "downloads")) return WD_WIDGET_DOWNLOADS;
     return -1;
 }
 
 static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     int x = SETTINGS_CX, cw = SETTINGS_CW;
-    const int btns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
-                          WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
-                          WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
-                          WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
-                          WD_SK_BTN_W_TRASH };
-    const int kinds[9] = { WD_WIDGET_CLOCK, WD_WIDGET_DATE, WD_WIDGET_CPU,
-                           WD_WIDGET_MEM, WD_WIDGET_DISK, WD_WIDGET_NET,
-                           WD_WIDGET_UPTIME, WD_WIDGET_BATTERY,
-                           WD_WIDGET_TRASH };
-    const char *labels[9] = { "时钟", "日期", "CPU", "内存", "磁盘",
-                              "网络", "运行时间", "电池", "回收站" };
+    const int btns[11] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
+                           WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
+                           WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
+                           WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
+                           WD_SK_BTN_W_TRASH, WD_SK_BTN_W_SETTINGS,
+                           WD_SK_BTN_W_DOWNLOADS };
+    const int kinds[11] = { WD_WIDGET_CLOCK, WD_WIDGET_DATE, WD_WIDGET_CPU,
+                            WD_WIDGET_MEM, WD_WIDGET_DISK, WD_WIDGET_NET,
+                            WD_WIDGET_UPTIME, WD_WIDGET_BATTERY,
+                            WD_WIDGET_TRASH, WD_WIDGET_SETTINGS,
+                            WD_WIDGET_DOWNLOADS };
+    const char *labels[11] = { "时钟", "日期", "CPU", "内存", "磁盘",
+                               "网络", "运行时间", "电池", "回收站",
+                               "设置", "下载文件夹" };
     draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 214);
     draw_section(cr, x, 112, "添加组件");
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 11; i++) {
         const WdSettingWidget *wd = &s->widgets[btns[i]];
         rounded_rect(cr, wd->x, wd->y, wd->w, wd->h, 12);
         if (s->hover == btns[i])
@@ -1868,23 +1895,15 @@ static void paint_about_page(WdSettings *s, cairo_t *cr) {
                 s->hover == WD_SK_BTN_ABOUT_UPDATE, true);
 
     draw_card(cr, SETTINGS_CARD_X, 464, SETTINGS_CARD_W, 126);
-    draw_section(cr, x, 482, "配置文件");
-    static const int ckinds[3] = { WD_SK_BTN_OPEN_CONFIG, WD_SK_BTN_IMPORT,
-                                   WD_SK_BTN_EXPORT };
-    static const char *clabels[3] = { "打开配置位置", "导入配置", "导出配置" };
-    for (int i = 0; i < 3; i++) {
-        const WdSettingWidget *wd = &s->widgets[ckinds[i]];
-        draw_button(cr, wd->x, wd->y, wd->w, wd->h, clabels[i],
-                    s->hover == ckinds[i], i == 1);
-    }
+    draw_section(cr, x, 482, "提示");
     text_set_font(cr, 12.0, 0);
     cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-    draw_text_clip(cr, x, 546, cw, 12.0, "当前配置文件");
-    cairo_set_source_rgba(cr, M3_ON_SURFACE);
-    const char *cp = s->config_path[0] ? s->config_path
-                                       : config_default_write_path();
-    draw_path_tail(cr, x, 566, cw, 12.0, cp);
-    draw_status_line(cr, x, 586, cw, s->status, s->status_ok);
+    draw_text_clip(cr, x, 512, cw, 12.0,
+                   "配置文件设置（打开位置 / 导入 / 导出）已移至「常规」页。");
+    draw_text_clip(cr, x, 536, cw, 12.0,
+                   "Waydock 完全在本地运行，不采集任何数据。");
+    draw_text_clip(cr, x, 560, cw, 12.0,
+                   "更新检查仅访问 GitHub Releases API，并缓存 6 小时。");
 }
 
 static void paint_search_results(WdSettings *s, cairo_t *cr) {
@@ -1931,13 +1950,13 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     static const char *titles[7] = { "常规", "行为", "外观", "组件",
                                      "图标", "启动器", "关于" };
     static const char *descs[7] = {
-        "停靠位置、对齐、尺寸、图标大小与边距",
+        "停靠位置、尺寸、对齐与配置文件",
         "控制显示行为、点击行为与动画",
         "背景效果、主题色与图标包",
         "添加内置小组件并管理 Dock 分区",
         "为指定应用替换自定义图标",
         "添加自定义启动项与命令",
-        "软件信息、更新检查与配置文件",
+        "软件信息、更新检查与说明",
     };
     paint_tabs(s, cr);
 
@@ -2686,13 +2705,16 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
         case WD_SK_BTN_W_CPU: case WD_SK_BTN_W_MEM:
         case WD_SK_BTN_W_DISK: case WD_SK_BTN_W_NET:
         case WD_SK_BTN_W_UPTIME: case WD_SK_BTN_W_BAT:
-        case WD_SK_BTN_W_TRASH: {
-            static const char *types[9] = { "clock", "date",  "cpu", "mem",
-                                            "disk",  "net",   "uptime",
-                                            "battery", "trash" };
+        case WD_SK_BTN_W_TRASH: case WD_SK_BTN_W_SETTINGS:
+        case WD_SK_BTN_W_DOWNLOADS: {
+            static const char *types[11] = {
+                "clock", "date",  "cpu", "mem", "disk", "net",
+                "uptime", "battery", "trash", "settings", "downloads"
+            };
             int k = wd - WD_SK_BTN_W_CLOCK;
             char spec[64];
             snprintf(spec, sizeof(spec), "widget|%s", types[k]);
+            if (k == 9) s->cfg->settings_widget = true;
             if (config_layout_add(s->cfg, spec) == 0) {
                 mark_edited(s);
                 set_status(s, true, "已添加小组件：%s", widget_label_from_entry(spec));
@@ -2926,7 +2948,11 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                     s->cfg, "widget|",
                     s->widget_page * WD_SETTINGS_WIDGET_ROWS + r);
                 if (li >= 0) {
+                    bool removing_settings =
+                        s->cfg->layout[li] &&
+                        !strcmp(s->cfg->layout[li], "widget|settings");
                     config_layout_remove_at(s->cfg, li);
+                    if (removing_settings) s->cfg->settings_widget = false;
                     mark_edited(s);
                     set_status(s, true, "已删除小组件");
                     if (s->on_change)

@@ -390,7 +390,10 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         break;
     case WD_CTX_ITEM_REMOVE:
         if (it && it->layout_index >= 0) {
+            bool removing_settings =
+                it->layout_spec && !strcmp(it->layout_spec, "widget|settings");
             config_layout_remove_at(g_cfg, it->layout_index);
+            if (removing_settings) g_cfg->settings_widget = false;
             cfg_persist(g_cfg);
             for (int i = 0; i < g_dock_count; i++) {
                 dock_rebuild_items(&g_docks[i]);
@@ -413,6 +416,10 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         dock_open_trash();
         if (it) dock_animate_launch(d, it);
         break;
+    case WD_CTX_OPEN_DOWNLOADS:
+        dock_open_downloads();
+        if (it) dock_animate_launch(d, it);
+        break;
     case WD_CTX_SETTINGS:
         /* Open the settings dialog on the dock's monitor. */
         if (g_settings) {
@@ -424,6 +431,15 @@ static void on_ctx_action(void *userdata, WdCtxAction act, void *cookie) {
         g_running = 0;
         break;
     }
+}
+
+/* Dock callback: the settings widget opens the settings window on the
+ * monitor that owns that dock. */
+static void open_settings_for_dock(void *userdata) {
+    Dock *d = userdata;
+    if (!g_settings) return;
+    if (g_menu && menu_is_visible(g_menu)) menu_hide(g_menu);
+    settings_open(g_settings, d ? d->output : NULL);
 }
 
 static void on_signal(int sig) {
@@ -664,6 +680,7 @@ int main(int argc, char **argv) {
         if (err) fprintf(stderr, "waydock: %s; using defaults\n", err);
         else fprintf(stderr, "waydock: no config found; using defaults\n");
     }
+    config_ensure_settings_widget(cfg);
     g_cfg = cfg;
 
     /* Migration: pinned entries saved by earlier versions lived alongside
@@ -750,6 +767,9 @@ int main(int argc, char **argv) {
         wl.key_sink = key_sink_adapter;
         wl.key_sink_data = &settings;
     }
+    for (int i = 0; i < g_dock_count; i++)
+        dock_set_open_settings(&g_docks[i], open_settings_for_dock,
+                               &g_docks[i]);
     update_check_async(false);
 
     toplevel_set_change_cb(&toplevels, on_toplevel_change, NULL);

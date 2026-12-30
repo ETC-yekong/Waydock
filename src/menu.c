@@ -273,6 +273,8 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
     (void)anchor_y; /* placement is output-relative, like menu_show */
     if (count <= 0 || count > WD_CTX_MAX_ITEMS) return;
 
+    m->detail_active = false;
+    m->detail_footer_hover = false;
     menu_teardown_surface(m);
     menu_teardown_dismiss(m);
     /* Backdrop first (lower layer), then the menu on top. */
@@ -374,6 +376,8 @@ static int menu_measure_width(WdMenu *m) {
 
 void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     (void)anchor_y; /* placement uses output-relative geometry below */
+    m->detail_active = false;
+    m->detail_footer_hover = false;
     m->ctx_count = 0; /* window selector replaces any context menu */
     m->window_count = toplevel_collect_matching(m->toplevels, app_id,
                                                 m->windows, WD_MENU_MAX_ITEMS);
@@ -469,11 +473,94 @@ void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
     wl_surface_commit(m->surface);
 }
 
+/* ---------------- widget detail panel ---------------- */
+
+void menu_show_widget_detail(WdMenu *m, int widget_kind, int anchor_x,
+                             int anchor_y) {
+    (void)anchor_y;
+    detail_fill(&m->detail, widget_kind);
+    int w = detail_panel_width(&m->detail);
+    int h = detail_panel_height(&m->detail);
+
+    menu_teardown_surface(m);
+    menu_teardown_dismiss(m);
+    if (!menu_create_dismiss(m)) return;
+    if (!menu_create_surface(m)) {
+        menu_teardown_dismiss(m);
+        return;
+    }
+    m->detail_active = true;
+    m->detail_footer_hover = false;
+    m->ctx_count = 0;
+    m->window_count = 0;
+    m->hover_index = -1;
+    free(m->app_id);
+    m->app_id = NULL;
+    if (m->app_icon) {
+        cairo_surface_destroy(m->app_icon);
+        m->app_icon = NULL;
+    }
+
+    int output_w = m->output ? m->output->logical_width
+                             : m->wl->output_width_logical;
+    int output_h = m->output ? m->output->logical_height
+                             : m->wl->output_height_logical;
+    if (output_w <= 0) output_w = 1700;
+    if (output_h <= 0) output_h = 1000;
+
+    int margin_left = 0, margin_right = 0, margin_top = 0, margin_bottom = 0;
+    uint32_t anchor = 0;
+    switch (m->cfg->position) {
+    case WD_POS_TOP:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+        margin_top = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_left = anchor_x - w / 2;
+        break;
+    case WD_POS_LEFT:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        margin_left = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_top = anchor_x - h / 2;
+        break;
+    case WD_POS_RIGHT:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP;
+        margin_right = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_top = anchor_x - h / 2;
+        break;
+    case WD_POS_BOTTOM:
+    default:
+        anchor = ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                 ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT;
+        margin_bottom = m->cfg->thickness + m->cfg->margin + MENU_GAP;
+        margin_left = anchor_x - w / 2;
+        break;
+    }
+    if (margin_left < 0) margin_left = 0;
+    if (margin_top < 0) margin_top = 0;
+    if (margin_left + w > output_w) margin_left = output_w - w;
+    if (margin_top + h > output_h) margin_top = output_h - h;
+
+    zwlr_layer_surface_v1_set_anchor(m->layer_surface, anchor);
+    zwlr_layer_surface_v1_set_margin(m->layer_surface, margin_top,
+                                     margin_right, margin_bottom,
+                                     margin_left);
+    zwlr_layer_surface_v1_set_size(m->layer_surface, (uint32_t)w,
+                                   (uint32_t)h);
+    m->anchor_x = anchor_x;
+    m->configured = false;
+    m->visible = true;
+    wl_surface_commit(m->surface);
+}
+
 void menu_hide(WdMenu *m) {
     if (!m->visible) return;
     m->visible = false;
     m->has_pointer = false;
     m->hover_index = -1;
+    m->detail_active = false;
+    m->detail_footer_hover = false;
     m->window_count = 0; /* stale toplevel pointers must never be drawn again */
     m->ctx_count = 0;    /* context entries are transient */
     if (m->app_icon) {
@@ -552,6 +639,11 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     cairo_set_source_rgba(cr, 0.267, 0.278, 0.275, 0.9);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
+
+    if (m->detail_active) {
+        detail_paint(cr, w, h, &m->detail, m->cfg, m->detail_footer_hover);
+        return;
+    }
 
     text_set_font(cr, 13.0, 0);
 
@@ -687,12 +779,25 @@ void menu_handle_enter(WdMenu *m, int x, int y) {
 
 void menu_handle_leave(WdMenu *m) {
     m->has_pointer = false;
+    if (m->detail_footer_hover) {
+        m->detail_footer_hover = false;
+        menu_render(m);
+    }
     if (m->hover_index != -1) { m->hover_index = -1; menu_render(m); }
 }
 
 void menu_handle_motion(WdMenu *m, int x, int y) {
     m->pointer_x = x;
     m->pointer_y = y;
+    if (m->detail_active) {
+        bool hov = detail_footer_hit(&m->detail, m->width, m->height, x, y);
+        if (hov != m->detail_footer_hover) {
+            m->detail_footer_hover = hov;
+            menu_render(m);
+        }
+        m->hover_index = -1;
+        return;
+    }
     int n = m->ctx_count > 0 ? m->ctx_count : m->window_count;
     int row_h = m->ctx_count > 0 ? MENU_ROW_H : MENU_WIN_ROW_H;
     int hover = -1;
@@ -712,6 +817,16 @@ void menu_handle_motion(WdMenu *m, int x, int y) {
 bool menu_handle_click(WdMenu *m, int x, int y, uint32_t button) {
     (void)button;
     if (!m->visible) return false;
+
+    if (m->detail_active) {
+        bool activate =
+            detail_has_action(&m->detail) &&
+            detail_footer_hit(&m->detail, m->width, m->height, x, y);
+        WdDetail detail = m->detail;
+        menu_hide(m);
+        if (activate) detail_activate_footer(&detail);
+        return true;
+    }
 
     /* Context menu: fire the selection callback on an enabled entry. */
     if (m->ctx_count > 0) {

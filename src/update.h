@@ -13,7 +13,7 @@ void update_check_async(bool force);
 bool update_poll(void);
 
 bool update_available(void);
-const char *update_latest_version(void); /* e.g. "v0.1.3", NULL if unknown */
+const char *update_latest_version(void); /* e.g. "v1.2.3", NULL if unknown */
 const char *update_latest_url(void);     /* release page URL, or NULL */
 const char *update_status(void);         /* human-readable Chinese status */
 

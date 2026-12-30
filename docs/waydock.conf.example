@@ -36,7 +36,8 @@ theme-size = 48
 show-running = true          # 显示未写入 [layout] 的运行中应用
 show-window-count = true     # 图标右下角显示窗口数量
 click-activate = true        # 点击运行中的应用时激活已有窗口
-animations = true            # 启动跳动动画（悬停不再放大图标）
+animations = true            # 悬停放大 + 启动跳动动画
+settings-widget = true       # 自动在 Dock 最右侧加入「设置」组件
 # show-pinned = false        # 旧版开关，现由 [layout] 管理固定条目
 
 [layout]
@@ -53,6 +54,7 @@ entry = widget|mem
 entry = divider
 entry = app|firefox
 entry = widget|trash
+entry = widget|settings
 
 # 可用组件类型:
 #   clock  日期 + 时间
@@ -63,7 +65,10 @@ entry = widget|trash
 #   net    网络实时速率
 #   uptime 系统运行时间
 #   battery 电池电量
-#   trash  回收站（空/满状态，点击打开回收站）
+#   trash  回收站（空/满状态，点击查看内容）
+#   downloads 下载文件夹（显示数量，点击查看文件）
+#   settings  Waydock 设置（默认放在最右侧，点击打开设置）
+# 点击其他组件也会弹出详情；CPU/内存/磁盘/网络/电池打开系统监视面板。
 
 # 旧版的 [pinned] / [launchers] 在加载时会自动迁移到 [layout]，
 # 迁移后旧列表会被清空；新配置建议只使用 [layout]。

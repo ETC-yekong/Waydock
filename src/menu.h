@@ -5,6 +5,7 @@
 #include <wayland-client.h>
 
 #include "dock.h"
+#include "details.h"
 #include "toplevel.h"
 #include "wayland.h"
 
@@ -32,6 +33,7 @@ typedef enum {
     WD_CTX_ITEM_REMOVE,    /* remove this layout item (widget/launcher/...) */
     WD_CTX_ADD_WIDGET,     /* open settings on the widgets page */
     WD_CTX_OPEN_RELEASE,   /* open the latest GitHub release page */
+    WD_CTX_OPEN_DOWNLOADS, /* open the downloads folder */
 } WdCtxAction;
 
 /* A single context-menu entry. */
@@ -88,6 +90,12 @@ typedef struct WdMenu {
     int ctx_count;
     void *ctx_cookie;       /* opaque payload passed back on selection */
 
+    /* Click-through widget detail (system monitor / clock / trash /
+     * downloads). Takes over the popup when detail_active is true. */
+    WdDetail detail;
+    bool detail_active;
+    bool detail_footer_hover;
+
     /* Context-menu selection callback. Called after menu_hide() when an
      * entry was chosen (act != 0), with the cookie from menu_show_context. */
     void (*ctx_cb)(void *userdata, WdCtxAction act, void *cookie);
@@ -112,6 +120,10 @@ void menu_destroy(WdMenu *menu);
 /* Show the window selector anchored at the given dock icon position.
  * `windows` are collected from the toplevel state for app_id. */
 void menu_show(WdMenu *menu, const char *app_id, int anchor_x, int anchor_y);
+
+/* Show the click-through detail panel for a built-in dock widget. */
+void menu_show_widget_detail(WdMenu *menu, int widget_kind, int anchor_x,
+                             int anchor_y);
 
 void menu_hide(WdMenu *menu);
 

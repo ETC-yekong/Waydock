@@ -28,6 +28,7 @@ void config_set_defaults(WaydockConfig *cfg) {
     cfg->show_window_count = true;
     cfg->click_activate = true;
     cfg->animations = true;
+    cfg->settings_widget = true;
 
     cfg->icon_theme = NULL;
     cfg->icon_pack = NULL;
@@ -207,6 +208,8 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
         else if (!strcmp(key, "show-window-count")) return parse_bool(value, &cfg->show_window_count);
         else if (!strcmp(key, "click-activate")) return parse_bool(value, &cfg->click_activate);
         else if (!strcmp(key, "animations")) return parse_bool(value, &cfg->animations);
+        else if (!strcmp(key, "settings-widget"))
+            return parse_bool(value, &cfg->settings_widget);
         else return -1;
         return 0;
     }
@@ -348,9 +351,33 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err) {
     }
 
     fclose(f);
-    if (ok) migrate_legacy_layout(cfg);
+    if (ok) {
+        migrate_legacy_layout(cfg);
+        config_ensure_settings_widget(cfg);
+    }
     if (!ok && err) *err = errbuf;
     return ok;
+}
+
+/* Keep the built-in settings widget in the rightmost section by default.
+ * An existing layout receives it once at load; removing it through Waydock
+ * clears cfg->settings_widget and removes the layout entry, so it is not
+ * added again. */
+void config_ensure_settings_widget(WaydockConfig *cfg) {
+    if (!cfg) return;
+    bool have_widget = false;
+    for (int i = 0; i < cfg->layout_count; i++) {
+        if (cfg->layout[i] && !strcmp(cfg->layout[i], "widget|settings")) {
+            have_widget = true;
+            break;
+        }
+    }
+    if (have_widget) {
+        cfg->settings_widget = true;
+        return;
+    }
+    if (!cfg->settings_widget) return;
+    append_str(&cfg->layout, &cfg->layout_count, "widget|settings");
 }
 
 bool config_load_default(WaydockConfig *cfg, const char **err) {
@@ -782,6 +809,7 @@ int config_save(const WaydockConfig *cfg, const char *path) {
     fprintf(f, "show-window-count = %s\n", bool_str(cfg->show_window_count));
     fprintf(f, "click-activate = %s\n", bool_str(cfg->click_activate));
     fprintf(f, "animations = %s\n", bool_str(cfg->animations));
+    fprintf(f, "settings-widget = %s\n", bool_str(cfg->settings_widget));
     fprintf(f, "\n");
 
     if (cfg->layout_count > 0) {

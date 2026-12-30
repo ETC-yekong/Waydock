@@ -63,6 +63,10 @@ typedef struct {
     bool show_window_count; /* badge with the number of open windows */
     bool click_activate;    /* activate window on click when possible */
     bool animations;        /* hover magnify + launch bounce animations */
+    /* Add the built-in settings widget at the end of the dock on load when
+     * the layout does not already contain it. Removing the widget through
+     * Waydock clears this flag so it stays removed. */
+    bool settings_widget;
 
     /* icon theme */
     char *icon_theme;       /* NULL = system default */
@@ -109,6 +113,9 @@ bool config_load(WaydockConfig *cfg, const char *path, const char **err);
 /* Load from the first existing path among: $XDG_CONFIG_HOME/waydock/waydock.conf,
  * ~/.config/waydock/waydock.conf, or /etc/waydock/waydock.conf. */
 bool config_load_default(WaydockConfig *cfg, const char **err);
+
+/* Ensure the built-in settings widget entry is present when enabled. */
+void config_ensure_settings_widget(WaydockConfig *cfg);
 
 /* Resolve the effective config file path (see config_load_default), or NULL
  * if none exists. The pointer is valid until the next call. */

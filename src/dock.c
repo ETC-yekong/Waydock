@@ -305,6 +305,8 @@ static int widget_kind_from_name(const char *name) {
     if (!strcmp(name, "uptime")) return WD_WIDGET_UPTIME;
     if (!strcmp(name, "battery")) return WD_WIDGET_BATTERY;
     if (!strcmp(name, "trash")) return WD_WIDGET_TRASH;
+    if (!strcmp(name, "settings")) return WD_WIDGET_SETTINGS;
+    if (!strcmp(name, "downloads")) return WD_WIDGET_DOWNLOADS;
     return -1;
 }
 
@@ -318,7 +320,17 @@ void dock_rebuild_items(Dock *dock) {
     dock->drag_index = -1;
     dock->item_dragging = false;
 
+    /* The settings widget is a rightmost section by default. When it is the
+     * last layout entry, add it after dynamic running apps so they never
+     * push it out of the right edge. If the user reorders it manually it is
+     * no longer the last entry and keeps that chosen position. */
+    int settings_index = -1;
+    if (cfg->layout_count > 0 && cfg->layout[cfg->layout_count - 1] &&
+        !strcmp(cfg->layout[cfg->layout_count - 1], "widget|settings"))
+        settings_index = cfg->layout_count - 1;
+
     for (int i = 0; i < cfg->layout_count; i++) {
+        if (i == settings_index) continue;
         const char *spec = cfg->layout[i];
         if (!spec || !*spec) continue;
 
@@ -388,6 +400,14 @@ void dock_rebuild_items(Dock *dock) {
             if (dock_find_item_by_app_id(dock, t->app_id) < 0)
                 dock_add_running_item(dock, t->app_id);
         }
+    }
+
+    if (settings_index >= 0) {
+        WdDockItem *it = dock_new_item(dock);
+        it->layout_index = settings_index;
+        it->source = WD_ITEM_WIDGET;
+        it->widget_kind = WD_WIDGET_SETTINGS;
+        it->layout_spec = strdup("widget|settings");
     }
 
     /* Refresh running flags and window counts for app items. */
@@ -948,6 +968,115 @@ static int widget_trash_count(void) {
     return count;
 }
 
+bool dock_downloads_dir(char *buf, size_t n) {
+    if (!buf || n == 0) return false;
+    const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+    const char *home = g_get_home_dir();
+    if (dir && *dir && (!home || strcmp(dir, home) != 0)) {
+        snprintf(buf, n, "%s", dir);
+        return true;
+    }
+    if (home && *home) {
+        snprintf(buf, n, "%s/Downloads", home);
+        return true;
+    }
+    return false;
+}
+
+void dock_get_system_info(WdSystemInfo *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->cpu_percent = widget_cpu_percent();
+    out->mem_percent = widget_mem_percent();
+    out->disk_percent = widget_disk_percent();
+    out->battery_percent = widget_battery_percent();
+    out->battery_present = out->battery_percent >= 0;
+    out->net_rate = widget_net_rate();
+    out->uptime_seconds = widget_uptime_seconds();
+    out->cpu_count = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    if (out->cpu_count < 1) out->cpu_count = 1;
+
+    FILE *f = fopen("/proc/loadavg", "r");
+    if (f) {
+        int parsed = fscanf(f, "%lf %lf %lf", &out->load1, &out->load5,
+                            &out->load15);
+        (void)parsed;
+        fclose(f);
+    }
+
+    FILE *mf = fopen("/proc/meminfo", "r");
+    if (mf) {
+        char line[256];
+        double total_kb = 0, avail_kb = 0, free_kb = 0, buffers_kb = 0,
+               cached_kb = 0;
+        while (fgets(line, sizeof(line), mf)) {
+            double v = 0;
+            if (sscanf(line, "MemTotal: %lf kB", &v) == 1) total_kb = v;
+            else if (sscanf(line, "MemAvailable: %lf kB", &v) == 1)
+                avail_kb = v;
+            else if (sscanf(line, "MemFree: %lf kB", &v) == 1) free_kb = v;
+            else if (sscanf(line, "Buffers: %lf kB", &v) == 1) buffers_kb = v;
+            else if (sscanf(line, "Cached: %lf kB", &v) == 1) cached_kb = v;
+        }
+        fclose(mf);
+        if (avail_kb <= 0) avail_kb = free_kb + buffers_kb + cached_kb;
+        out->mem_total_gb = total_kb / (1024.0 * 1024.0);
+        out->mem_used_gb =
+            total_kb > avail_kb ? (total_kb - avail_kb) / (1024.0 * 1024.0)
+                                : 0.0;
+    }
+
+    struct statvfs st;
+    if (statvfs("/", &st) == 0 && st.f_blocks > 0) {
+        double frsize = st.f_frsize > 0 ? (double)st.f_frsize : 4096.0;
+        out->disk_total_gb =
+            (double)st.f_blocks * frsize / (1024.0 * 1024.0 * 1024.0);
+        out->disk_used_gb =
+            (double)(st.f_blocks - st.f_bfree) * frsize /
+            (1024.0 * 1024.0 * 1024.0);
+    }
+
+    glob_t bg;
+    memset(&bg, 0, sizeof(bg));
+    if (glob("/sys/class/power_supply/BAT*/status", 0, NULL, &bg) == 0) {
+        for (size_t i = 0; i < bg.gl_pathc && !out->battery_status[0]; i++) {
+            FILE *bf = fopen(bg.gl_pathv[i], "r");
+            if (!bf) continue;
+            if (fgets(out->battery_status, sizeof(out->battery_status), bf)) {
+                char *nl = strchr(out->battery_status, '\n');
+                if (nl) *nl = '\0';
+            }
+            fclose(bf);
+        }
+    }
+    globfree(&bg);
+    if (out->battery_status[0])
+        out->battery_present = true;
+}
+
+bool dock_open_downloads(void) {
+    char dir[1024];
+    if (!dock_downloads_dir(dir, sizeof(dir))) return false;
+    if (access(dir, F_OK) != 0) return false;
+    char *q = g_shell_quote(dir);
+    char *cmd = g_strdup_printf("xdg-open %s", q);
+    bool ok = app_launch_command(cmd);
+    g_free(cmd);
+    if (!ok) {
+        cmd = g_strdup_printf("gio open %s", q);
+        ok = app_launch_command(cmd);
+        g_free(cmd);
+    }
+    g_free(q);
+    return ok;
+}
+
+void dock_set_open_settings(Dock *dock, void (*cb)(void *), void *userdata) {
+    if (!dock) return;
+    dock->open_settings = cb;
+    dock->open_settings_data = userdata;
+}
+
 static void dock_icon_round_rect(cairo_t *cr, double x, double y, double w,
                                  double h, double r) {
     if (r > w / 2.0) r = w / 2.0;
@@ -1112,12 +1241,8 @@ static void dock_paint_trash_icon(cairo_t *cr, double x, double y, double w,
     cairo_restore(cr);
 }
 
-static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
-    double x = it->x, y = it->y, w = it->w, h = it->h;
-    if (it->widget_kind == WD_WIDGET_TRASH) {
-        dock_paint_trash_icon(cr, x, y, w, h, widget_trash_count() > 0);
-        return;
-    }
+static void dock_paint_widget_tile(cairo_t *cr, double x, double y,
+                                   double w, double h) {
     double r = 9, xx = x + 2, yy = y + 2, ww = w - 4, hh = h - 4;
     cairo_save(cr);
     cairo_new_sub_path(cr);
@@ -1131,6 +1256,90 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     cairo_set_source_rgba(cr, 0.267, 0.278, 0.275, 0.85);
     cairo_set_line_width(cr, 1);
     cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static void dock_paint_settings_icon(cairo_t *cr, double x, double y,
+                                     double w, double h) {
+    dock_paint_widget_tile(cr, x, y, w, h);
+    double s = w < h ? w : h;
+    double cx = x + w / 2.0, cy = y + h / 2.0;
+    cairo_save(cr);
+    cairo_set_source_rgba(cr, 0.92, 0.94, 0.97, 1.0);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_width(cr, s * 0.095);
+    for (int i = 0; i < 8; i++) {
+        double a = i * M_PI / 4.0;
+        cairo_move_to(cr, cx + cos(a) * s * 0.205, cy + sin(a) * s * 0.205);
+        cairo_line_to(cr, cx + cos(a) * s * 0.315, cy + sin(a) * s * 0.315);
+        cairo_stroke(cr);
+    }
+    cairo_set_line_width(cr, s * 0.105);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, s * 0.175, 0, 2 * M_PI);
+    cairo_stroke(cr);
+    cairo_set_source_rgba(cr, 0.157, 0.165, 0.169, 0.96);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, cx, cy, s * 0.062, 0, 2 * M_PI);
+    cairo_fill(cr);
+    cairo_restore(cr);
+}
+
+static void dock_paint_downloads_icon(cairo_t *cr, double x, double y,
+                                      double w, double h) {
+    dock_paint_widget_tile(cr, x, y, w, h);
+    double s = w < h ? w : h;
+    double cx = x + w / 2.0, cy = y + h / 2.0;
+    double fw = s * 0.56, fh = s * 0.40;
+    double fx = cx - fw / 2.0, fy = cy - fh / 2.0 + s * 0.045;
+    cairo_save(cr);
+    /* Folder tab, then rounded body. */
+    dock_icon_round_rect(cr, fx + s * 0.015, fy - s * 0.085, fw * 0.44,
+                         s * 0.14, s * 0.035);
+    cairo_set_source_rgba(cr, 0.30, 0.56, 0.96, 1.0);
+    cairo_fill(cr);
+    cairo_pattern_t *g = cairo_pattern_create_linear(fx, fy, fx + fw,
+                                                      fy + fh);
+    cairo_pattern_add_color_stop_rgba(g, 0.0, 0.38, 0.64, 1.0, 1.0);
+    cairo_pattern_add_color_stop_rgba(g, 1.0, 0.16, 0.40, 0.84, 1.0);
+    dock_icon_round_rect(cr, fx, fy, fw, fh, s * 0.065);
+    cairo_set_source(cr, g);
+    cairo_fill_preserve(cr);
+    cairo_pattern_destroy(g);
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.28);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+
+    /* Downward arrow. */
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.96);
+    cairo_set_line_width(cr, s * 0.065);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_move_to(cr, cx, fy + fh * 0.20);
+    cairo_line_to(cr, cx, fy + fh * 0.66);
+    cairo_stroke(cr);
+    cairo_move_to(cr, cx - fw * 0.16, fy + fh * 0.49);
+    cairo_line_to(cr, cx, fy + fh * 0.69);
+    cairo_line_to(cr, cx + fw * 0.16, fy + fh * 0.49);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
+    double x = it->x, y = it->y, w = it->w, h = it->h;
+    if (it->widget_kind == WD_WIDGET_TRASH) {
+        dock_paint_trash_icon(cr, x, y, w, h, widget_trash_count() > 0);
+        return;
+    }
+    if (it->widget_kind == WD_WIDGET_SETTINGS) {
+        dock_paint_settings_icon(cr, x, y, w, h);
+        return;
+    }
+    if (it->widget_kind == WD_WIDGET_DOWNLOADS) {
+        dock_paint_downloads_icon(cr, x, y, w, h);
+        return;
+    }
+    dock_paint_widget_tile(cr, x, y, w, h);
 
     char top[64] = "", bottom[64] = "";
     int value = -1;
@@ -1219,7 +1428,6 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     text_set_font(cr, 12.5, 1);
     tw = text_width(12.5, bottom);
     text_draw(cr, cx - tw / 2.0, y + h * 0.76, bottom);
-    cairo_restore(cr);
 }
 
 void dock_paint_widget_preview(cairo_t *cr, int kind, double x, double y,
@@ -1246,6 +1454,8 @@ static const char *widget_kind_label(int kind) {
     case WD_WIDGET_UPTIME:  return "运行时间";
     case WD_WIDGET_BATTERY: return "电池";
     case WD_WIDGET_TRASH:   return "回收站";
+    case WD_WIDGET_SETTINGS: return "设置";
+    case WD_WIDGET_DOWNLOADS: return "下载文件夹";
     default:                return "小组件";
     }
 }
@@ -1741,6 +1951,9 @@ static void dock_show_context_menu(Dock *dock, WdDockItem *it) {
     if (it->source == WD_ITEM_WIDGET) {
         if (it->widget_kind == WD_WIDGET_TRASH)
             items[n++] = (WdCtxItem){"打开回收站", WD_CTX_OPEN_TRASH, true};
+        else if (it->widget_kind == WD_WIDGET_DOWNLOADS)
+            items[n++] =
+                (WdCtxItem){"打开下载文件夹", WD_CTX_OPEN_DOWNLOADS, true};
         if (it->layout_index >= 0)
             items[n++] = (WdCtxItem){"从 Dock 移除", WD_CTX_ITEM_REMOVE, true};
         if (it->layout_index >= 0) {
@@ -1982,10 +2195,23 @@ static void dock_reorder_drag(Dock *dock, int x, int y) {
 static void dock_activate_item(Dock *dock, WdDockItem *it) {
     if (!it) return;
     if (it->source == WD_ITEM_WIDGET) {
-        if (it->widget_kind == WD_WIDGET_TRASH) {
-            dock_open_trash();
+        if (it->widget_kind == WD_WIDGET_SETTINGS) {
+            if (dock->open_settings)
+                dock->open_settings(dock->open_settings_data);
             dock_animate_launch(dock, it);
+            return;
         }
+        if (dock->menu) {
+            if (dock->menu->output != dock->output)
+                dock->menu->output = dock->output;
+            menu_show_widget_detail(dock->menu, it->widget_kind,
+                                    dock_icon_anchor(dock, it), 0);
+        } else if (it->widget_kind == WD_WIDGET_TRASH) {
+            dock_open_trash();
+        } else if (it->widget_kind == WD_WIDGET_DOWNLOADS) {
+            dock_open_downloads();
+        }
+        dock_animate_launch(dock, it);
         return;
     }
     if (it->source == WD_ITEM_DIVIDER) return;

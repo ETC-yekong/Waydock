@@ -33,7 +33,27 @@ typedef enum {
     WD_WIDGET_UPTIME,
     WD_WIDGET_BATTERY,
     WD_WIDGET_TRASH,
+    WD_WIDGET_SETTINGS,
+    WD_WIDGET_DOWNLOADS,
 } WdWidgetKind;
+
+/* Snapshot used by the click-through system monitor detail panel. */
+typedef struct {
+    int cpu_percent;
+    int mem_percent;
+    int disk_percent;
+    int battery_percent;
+    bool battery_present;
+    double mem_used_gb;
+    double mem_total_gb;
+    double disk_used_gb;
+    double disk_total_gb;
+    double load1, load5, load15;
+    int cpu_count;
+    unsigned long long net_rate;
+    long long uptime_seconds;
+    char battery_status[32];
+} WdSystemInfo;
 
 /* A single entry shown on the dock (pinned app or running window). */
 typedef struct {
@@ -60,6 +80,10 @@ typedef struct {
     WdIconTheme theme;
     WdToplevelState *toplevels;
     struct WdMenu *menu;    /* window selector popup (owned by main) */
+
+    /* Called when the settings widget is activated. Set by main. */
+    void (*open_settings)(void *userdata);
+    void *open_settings_data;
 
     WdOutput *output;       /* the monitor this dock lives on */
 
@@ -125,6 +149,18 @@ bool dock_create(Dock *dock, WaylandState *wl, WaydockConfig *cfg,
 
 /* Open the desktop trash in the default file manager. */
 bool dock_open_trash(void);
+
+/* Open the user's downloads folder in the default file manager. */
+bool dock_open_downloads(void);
+
+/* Resolve the user's downloads directory (XDG user dir with fallback). */
+bool dock_downloads_dir(char *buf, size_t n);
+
+/* Fill a snapshot of the metrics shown by the built-in widgets. */
+void dock_get_system_info(WdSystemInfo *out);
+
+/* Register the callback used by the settings widget. */
+void dock_set_open_settings(Dock *dock, void (*cb)(void *), void *userdata);
 
 /* Destroy the dock and free resources. */
 void dock_destroy(Dock *dock);
