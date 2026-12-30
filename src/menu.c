@@ -9,9 +9,12 @@
 #include <unistd.h>
 
 #include "text.h"
+#include "icon.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #define MENU_ROW_H   34
+#define MENU_WIN_ROW_H 88
+#define MENU_WIN_W   400
 #define MENU_MAX_W   420
 #define MENU_PAD     8
 #define MENU_GAP     8
@@ -252,6 +255,7 @@ bool menu_init(WdMenu *m, WaylandState *wl, WaydockConfig *cfg,
 void menu_destroy(WdMenu *m) {
     menu_teardown_surface(m);
     menu_teardown_dismiss(m);
+    if (m->app_icon) cairo_surface_destroy(m->app_icon);
     free(m->app_id);
     memset(m, 0, sizeof(*m));
 }
@@ -280,6 +284,10 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
 
     free(m->app_id);
     m->app_id = NULL;
+    if (m->app_icon) {
+        cairo_surface_destroy(m->app_icon);
+        m->app_icon = NULL;
+    }
     m->window_count = 0;
     m->ctx_count = count;
     m->ctx_cookie = cookie;
@@ -360,19 +368,8 @@ void menu_show_context(WdMenu *m, int anchor_x, int anchor_y,
 
 /* Measure the widest title to size the menu. */
 static int menu_measure_width(WdMenu *m) {
-    cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
-    cairo_t *cr = cairo_create(tmp);
-    text_set_font(cr, 13.0, 0);
-    int maxw = 120;
-    for (int i = 0; i < m->window_count; i++) {
-        const char *title = m->windows[i]->title;
-        if (!title) title = "(untitled)";
-        int w = (int)text_width(13.0, title) + MENU_PAD * 2 + 24;
-        if (w > maxw) maxw = w;
-    }
-    cairo_destroy(cr);
-    cairo_surface_destroy(tmp);
-    return maxw > MENU_MAX_W ? MENU_MAX_W : maxw;
+    (void)m;
+    return MENU_WIN_W;
 }
 
 void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
@@ -394,12 +391,22 @@ void menu_show(WdMenu *m, const char *app_id, int anchor_x, int anchor_y) {
 
     free(m->app_id);
     m->app_id = strdup(app_id ? app_id : "");
+    if (m->app_icon) {
+        cairo_surface_destroy(m->app_icon);
+        m->app_icon = NULL;
+    }
+    {
+        WdIconTheme theme = icon_theme_resolve(m->cfg);
+        int sz = 48 * menu_scale(m);
+        m->app_icon = icon_load_or_fallback(&theme, m->cfg, app_id, sz);
+        icon_theme_free(&theme);
+    }
 
     m->anchor_x = anchor_x;
     m->hover_index = -1;
 
     int w = menu_measure_width(m);
-    int h = MENU_PAD * 2 + m->window_count * MENU_ROW_H;
+    int h = MENU_PAD * 2 + m->window_count * MENU_WIN_ROW_H;
 
     /* Position: anchor to the same screen edge as the dock, using margins. */
     int output_w = m->output ? m->output->logical_width
@@ -469,6 +476,10 @@ void menu_hide(WdMenu *m) {
     m->hover_index = -1;
     m->window_count = 0; /* stale toplevel pointers must never be drawn again */
     m->ctx_count = 0;    /* context entries are transient */
+    if (m->app_icon) {
+        cairo_surface_destroy(m->app_icon);
+        m->app_icon = NULL;
+    }
 
     /* Destroy the entire surface + buffer. Detaching with a NULL buffer or
      * shrinking to 1x1 left stale content mapped on niri, which then showed
@@ -483,6 +494,43 @@ void menu_hide(WdMenu *m) {
 bool menu_is_visible(const WdMenu *m) { return m->visible; }
 
 /* ---------------- rendering ---------------- */
+static void menu_accent_color(cairo_t *cr, const WaydockConfig *cfg,
+                              double alpha) {
+    uint32_t c = cfg ? cfg->accent_color : 0x3584E4FFu;
+    cairo_set_source_rgba(cr, ((c >> 24) & 0xFF) / 255.0,
+                          ((c >> 16) & 0xFF) / 255.0,
+                          ((c >> 8) & 0xFF) / 255.0, alpha);
+}
+
+static void menu_draw_clipped(cairo_t *cr, double x, double y, double max_w,
+                              const char *text) {
+    if (!text) text = "";
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", text);
+    cairo_text_extents_t te;
+    cairo_text_extents(cr, buf, &te);
+    if (te.width > max_w) {
+        size_t len = strlen(buf);
+        while (len > 1) {
+            len--;
+            while (len > 0 && ((unsigned char)buf[len] & 0xC0) == 0x80) len--;
+            buf[len] = '\0';
+            char probe[260];
+            snprintf(probe, sizeof(probe), "%s…", buf);
+            cairo_text_extents(cr, probe, &te);
+            if (te.width <= max_w) {
+                size_t plen = strlen(probe);
+                if (plen >= sizeof(buf)) plen = sizeof(buf) - 1;
+                memcpy(buf, probe, plen);
+                buf[plen] = '\0';
+                break;
+            }
+            if (len == 0) break;
+        }
+    }
+    text_draw(cr, x, y, buf);
+}
+
 static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     /* transparent background */
     cairo_save(cr);
@@ -533,41 +581,60 @@ static void menu_paint(WdMenu *m, cairo_t *cr, int w, int h) {
     for (int i = 0; i < m->window_count; i++) {
         WdToplevel *t = m->windows[i];
         if (!t || t->closed) continue;
-        double y = MENU_PAD + i * MENU_ROW_H;
+        double y = MENU_PAD + i * MENU_WIN_ROW_H;
+        bool hov = (i == m->hover_index && m->has_pointer);
 
-        if (i == m->hover_index && m->has_pointer) {
-            double hr = (MENU_ROW_H - 4) / 2.0;
-            (void)hr;
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.10);
-            cairo_rectangle(cr, 4, y + 2, w - 8, MENU_ROW_H - 4);
-            cairo_fill(cr);
-        }
-        /* active-window marker */
-        if (t->activated) {
-            cairo_set_source_rgba(cr, 0.659, 0.780, 0.980, 1.0);
-            cairo_new_sub_path(cr); /* no stray line from a stale point */
-            cairo_arc(cr, 12, y + MENU_ROW_H / 2.0, 3.5, 0, 2 * M_PI);
-            cairo_fill(cr);
+        /* Preview card */
+        double r = 12;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, w - 6 - r, y + 4 + r, r, -M_PI_2, 0);
+        cairo_arc(cr, w - 6 - r, y + MENU_WIN_ROW_H - 6 - r, r, 0, M_PI_2);
+        cairo_arc(cr, 6 + r, y + MENU_WIN_ROW_H - 6 - r, r, M_PI_2, M_PI);
+        cairo_arc(cr, 6 + r, y + 4 + r, r, M_PI, 3 * M_PI_2);
+        cairo_close_path(cr);
+        if (t->activated)
+            menu_accent_color(cr, m->cfg, 0.16);
+        else if (hov)
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
+        else
+            cairo_set_source_rgba(cr, 0.200, 0.208, 0.212, 0.65);
+        cairo_fill(cr);
+
+        /* Thumbnail well with the app icon as fallback preview */
+        double tx = 14, ty = y + 12, tw = 104, th = 64;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, tx + tw - 10, ty + 10, 10, -M_PI_2, 0);
+        cairo_arc(cr, tx + tw - 10, ty + th - 10, 10, 0, M_PI_2);
+        cairo_arc(cr, tx + 10, ty + th - 10, 10, M_PI_2, M_PI);
+        cairo_arc(cr, tx + 10, ty + 10, 10, M_PI, 3 * M_PI_2);
+        cairo_close_path(cr);
+        cairo_set_source_rgba(cr, 0.118, 0.122, 0.125, 1.0);
+        cairo_fill(cr);
+        if (m->app_icon) {
+            cairo_save(cr);
+            double scale = menu_scale(m);
+            double isz = 44.0;
+            cairo_translate(cr, tx + (tw - isz) / 2.0, ty + (th - isz) / 2.0);
+            cairo_scale(cr, isz / (48.0 * scale), isz / (48.0 * scale));
+            cairo_set_source_surface(cr, m->app_icon, 0, 0);
+            cairo_pattern_set_filter(cairo_get_source(cr),
+                                     CAIRO_FILTER_BILINEAR);
+            cairo_paint(cr);
+            cairo_restore(cr);
         }
 
-        const char *title = t->title ? t->title : "(未命名)";
-        /* truncate to fit using extents */
-        cairo_text_extents_t te;
-        cairo_text_extents(cr, title, &te);
-        char disp[256];
-        snprintf(disp, sizeof(disp), "%s", title);
-        if (te.width > w - 40) {
-            /* crude truncation */
-            size_t len = strlen(title);
-            while (len > 1) {
-                snprintf(disp, sizeof(disp), "%.*s…", (int)len, title);
-                cairo_text_extents(cr, disp, &te);
-                if (te.width <= w - 40) break;
-                len -= 2;
-            }
-        }
+        text_set_font(cr, 13.0, 1);
         cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 1.0);
-        text_draw(cr, 24, y + MENU_ROW_H / 2.0 + 5, disp);
+        menu_draw_clipped(cr, 132, y + 36,
+                          w - 132 - 24,
+                          (t->title && *t->title) ? t->title : "(未命名窗口)");
+        text_set_font(cr, 11.0, 0);
+        if (t->activated)
+            menu_accent_color(cr, m->cfg, 1.0);
+        else
+            cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 1.0);
+        text_draw(cr, 132, y + 58,
+                  t->activated ? "当前窗口" : "单击切换到该窗口");
     }
 }
 
@@ -627,10 +694,11 @@ void menu_handle_motion(WdMenu *m, int x, int y) {
     m->pointer_x = x;
     m->pointer_y = y;
     int n = m->ctx_count > 0 ? m->ctx_count : m->window_count;
+    int row_h = m->ctx_count > 0 ? MENU_ROW_H : MENU_WIN_ROW_H;
     int hover = -1;
     for (int i = 0; i < n; i++) {
-        double ry = MENU_PAD + i * MENU_ROW_H;
-        if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {
+        double ry = MENU_PAD + i * row_h;
+        if (y >= ry && y < ry + row_h && x >= 0 && x <= m->width) {
             hover = i;
             break;
         }
@@ -664,8 +732,8 @@ bool menu_handle_click(WdMenu *m, int x, int y, uint32_t button) {
     }
 
     for (int i = 0; i < m->window_count; i++) {
-        double ry = MENU_PAD + i * MENU_ROW_H;
-        if (y >= ry && y < ry + MENU_ROW_H && x >= 0 && x <= m->width) {
+        double ry = MENU_PAD + i * MENU_WIN_ROW_H;
+        if (y >= ry && y < ry + MENU_WIN_ROW_H && x >= 0 && x <= m->width) {
             WdToplevel *t = m->windows[i];
             /* Hide the popup FIRST: activating the window makes the
              * compositor raise/focus it, and if the popup were still mapped

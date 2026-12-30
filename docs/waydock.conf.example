@@ -20,6 +20,7 @@ corner-radius = 12
 
 [style]
 background-color = 1e1e2ecc   # RRGGBB 或 RRGGBBAA
+accent-color = 3584e4         # 设置界面 / 菜单主题色（RRGGBB）
 effect = none                 # none/solid | acrylic | frosted | liquid
 # border-color / border-width 为旧版键，仍会被读取但不再绘制
 

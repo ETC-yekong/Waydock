@@ -55,6 +55,7 @@ typedef struct {
 
     /* colors (0xRRGGBBAA) */
     uint32_t bg_color;
+    uint32_t accent_color;  /* UI accent / selection color */
 
     /* behavior */
     bool show_pinned;       /* show pinned launchers even when not running */

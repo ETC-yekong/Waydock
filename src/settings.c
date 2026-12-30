@@ -21,18 +21,19 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "app.h"
+#include "dock.h"
 #include "logo.h"
 #include "text.h"
 #include "update.h"
 #include "xdg-shell-client-protocol.h"
 
-#define SETTINGS_W 720
-#define SETTINGS_H 560
-#define SETTINGS_SIDEBAR_W 180
-#define SETTINGS_TAB_X 10
-#define SETTINGS_TAB_W 160
-#define SETTINGS_TAB_H 36
-#define SETTINGS_TAB_Y0 74
+#define SETTINGS_W 820
+#define SETTINGS_H 660
+#define SETTINGS_SIDEBAR_W 212
+#define SETTINGS_TAB_X 12
+#define SETTINGS_TAB_W 188
+#define SETTINGS_TAB_H 38
+#define SETTINGS_TAB_Y0 126
 #define SETTINGS_TAB_STEP 42
 #define SETTINGS_CX (SETTINGS_SIDEBAR_W + 28)
 #define SETTINGS_CW (SETTINGS_W - SETTINGS_CX - 28)
@@ -44,15 +45,14 @@
 #define SETTINGS_FOOTER_BTN_H 34
 #define SETTINGS_SECTION_BASELINE 108
 
-#define TAB_POS 0
-#define TAB_SIZE 1
-#define TAB_BEHAVIOR 2
-#define TAB_BEAUTY 3
-#define TAB_WIDGETS 4
-#define TAB_ICONS 5
-#define TAB_LAUNCHER 6
-#define TAB_CONFIG 7
-#define TAB_ABOUT 8
+#define TAB_GENERAL 0
+#define TAB_BEHAVIOR 1
+#define TAB_APPEARANCE 2
+#define TAB_WIDGETS 3
+#define TAB_ICONS 4
+#define TAB_LAUNCHER 5
+#define TAB_ABOUT 6
+#define TAB_COUNT 7
 
 #ifndef WAYDOCK_VERSION
 #define WAYDOCK_VERSION "dev"
@@ -724,6 +724,36 @@ static void set_widget(WdSettings *s, WdSettingWidgetKind k, int x, int y,
 /* Recompute all widget rectangles for the current view/tab. Rectangles of
  * widgets not present in the current view remain all-zero (w=0, h=0) so
  * hit testing ignores them. */
+static void search_compute(WdSettings *s) {
+    s->search_hit_count = 0;
+    if (!s->search_buf[0]) return;
+    typedef struct {
+        const char *label;
+        const char *keywords;
+        int tab;
+    } Entry;
+    static const Entry entries[] = {
+        { "停靠位置与对齐", "position align margin edge 位置 对齐 边距 屏幕 边缘", TAB_GENERAL },
+        { "尺寸与图标大小", "size thickness icon padding 尺寸 厚度 图标 大小 内边距", TAB_GENERAL },
+        { "行为与动画", "behavior running window count click animation 行为 运行 角标 点击 动画", TAB_BEHAVIOR },
+        { "背景效果", "effect acrylic frosted liquid 背景 效果 亚克力 毛玻璃 液态玻璃", TAB_APPEARANCE },
+        { "主题色", "accent color theme 主题 颜色 配色 主题色", TAB_APPEARANCE },
+        { "图标包", "icon pack theme 图标包 图标 主题", TAB_APPEARANCE },
+        { "小组件与分区", "widget clock cpu mem disk net battery trash divider 组件 小组件 时钟 日期 内存 磁盘 网络 电池 回收站 分区 分隔线", TAB_WIDGETS },
+        { "自定义应用图标", "icon override custom 图标 覆盖 自定义", TAB_ICONS },
+        { "启动器与命令", "launcher command 启动 启动器 命令 图标", TAB_LAUNCHER },
+        { "配置文件导入导出", "config import export 配置 导入 导出 文件", TAB_ABOUT },
+        { "更新检查", "update release github 更新 版本 检测 下载", TAB_ABOUT },
+        { "关于 Waydock", "about author license github version 关于 作者 许可 版本", TAB_ABOUT },
+    };
+    for (size_t i = 0; i < sizeof(entries) / sizeof(entries[0]); i++) {
+        if (s->search_hit_count >= WD_SETTINGS_SEARCH_MAX) break;
+        if (strcasestr(entries[i].label, s->search_buf) ||
+            strcasestr(entries[i].keywords, s->search_buf))
+            s->search_hits[s->search_hit_count++] = entries[i].tab;
+    }
+}
+
 static void settings_layout(WdSettings *s) {
     memset(s->widgets, 0, sizeof(s->widgets));
 
@@ -732,8 +762,7 @@ static void settings_layout(WdSettings *s) {
                    88, 110, 34);
         for (int r = 0; r < WD_SETTINGS_BROWSE_ROWS; r++)
             set_widget(s, (WdSettingWidgetKind)(WD_SK_BROWSE_ROW_BASE + r),
-                       28, 140 + r * 32,
-                       SETTINGS_W - 28 - 28 - 80, 30);
+                       28, 140 + r * 32, SETTINGS_W - 28 - 28 - 80, 30);
         set_widget(s, WD_SK_BTN_BROWSE_PREV, SETTINGS_W - SETTINGS_MARGIN - 64,
                    140, 64, 30);
         set_widget(s, WD_SK_BTN_BROWSE_NEXT, SETTINGS_W - SETTINGS_MARGIN - 64,
@@ -749,8 +778,10 @@ static void settings_layout(WdSettings *s) {
         return;
     }
 
-    for (int i = 0; i < 9; i++)
-        set_widget(s, (WdSettingWidgetKind)(WD_SK_TAB_POS + i),
+    /* Sidebar: search box + 7 category tabs. */
+    set_widget(s, WD_SK_SEARCH, 14, 66, SETTINGS_SIDEBAR_W - 28, 38);
+    for (int i = 0; i < TAB_COUNT; i++)
+        set_widget(s, (WdSettingWidgetKind)(WD_SK_TAB_GENERAL + i),
                    SETTINGS_TAB_X, SETTINGS_TAB_Y0 + i * SETTINGS_TAB_STEP,
                    SETTINGS_TAB_W, SETTINGS_TAB_H);
 
@@ -760,36 +791,46 @@ static void settings_layout(WdSettings *s) {
     set_widget(s, WD_SK_BTN_CLOSE, SETTINGS_W - SETTINGS_MARGIN - 100,
                SETTINGS_FOOTER_Y, 100, 34);
 
+    search_compute(s);
+    if (s->search_buf[0]) {
+        for (int r = 0; r < s->search_hit_count; r++)
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_SEARCH_RESULT_BASE + r),
+                       SETTINGS_CX, 108 + r * 46, SETTINGS_CW, 42);
+    }
+
     int x = SETTINGS_CX, cw = SETTINGS_CW;
-    if (s->tab == TAB_POS) {
+    if (s->tab == TAB_GENERAL) {
         int rw = (cw - 3 * 6) / 4;
         for (int i = 0; i < 4; i++)
             set_widget(s, (WdSettingWidgetKind)(WD_SK_POS_BOTTOM + i),
-                       x + i * (rw + 6), 118, rw, 34);
+                       x + i * (rw + 6), 116, rw, 34);
         int rw3 = (cw - 2 * 6) / 3;
         for (int i = 0; i < 3; i++)
             set_widget(s, (WdSettingWidgetKind)(WD_SK_ALIGN_CENTER + i),
-                       x + i * (rw3 + 6), 212, rw3, 34);
-        set_widget(s, WD_SK_SLIDER_MARGIN, x, 304, cw, 48);
-    } else if (s->tab == TAB_SIZE) {
-        set_widget(s, WD_SK_SLIDER_THICKNESS, x, 116, cw, 48);
-        set_widget(s, WD_SK_SLIDER_ICON, x, 176, cw, 48);
-        set_widget(s, WD_SK_SLIDER_PADDING, x, 236, cw, 48);
+                       x + i * (rw3 + 6), 172, rw3, 34);
+        set_widget(s, WD_SK_SLIDER_THICKNESS, x, 266, cw, 48);
+        set_widget(s, WD_SK_SLIDER_ICON, x, 322, cw, 48);
+        set_widget(s, WD_SK_SLIDER_PADDING, x, 378, cw, 48);
+        set_widget(s, WD_SK_SLIDER_MARGIN, x, 434, cw, 48);
     } else if (s->tab == TAB_BEHAVIOR) {
-        for (int i = 0; i < 3; i++) {
-            set_widget(s, (WdSettingWidgetKind)(WD_SK_TOGGLE_RUNNING + i),
-                       x, 116 + i * 58, cw, 52);
-        }
-    } else if (s->tab == TAB_BEAUTY) {
+        static const int toggles[4] = { WD_SK_TOGGLE_RUNNING, WD_SK_TOGGLE_COUNT,
+                                        WD_SK_TOGGLE_CLICK, WD_SK_TOGGLE_ANIM };
+        for (int i = 0; i < 4; i++)
+            set_widget(s, (WdSettingWidgetKind)toggles[i],
+                       x, 126 + i * 56, cw, 50);
+    } else if (s->tab == TAB_APPEARANCE) {
         int rw = (cw - 3 * 6) / 4;
         for (int i = 0; i < 4; i++)
             set_widget(s, (WdSettingWidgetKind)(WD_SK_EFFECT_NONE + i),
-                       x + i * (rw + 6), 118, rw, 34);
-        set_widget(s, WD_SK_TOGGLE_ANIM, x, 164, cw, 52);
-        set_widget(s, WD_SK_BTN_ICON_PACK, x, 280, 200, 34);
-        set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, 280, 110, 34);
+                       x + i * (rw + 6), 120, rw, 34);
+        for (int i = 0; i < WD_SETTINGS_ACCENT_COUNT; i++)
+            set_widget(s, (WdSettingWidgetKind)(WD_SK_BTN_ACCENT_BASE + i),
+                       x + i * 44, 276, 32, 32);
+        set_widget(s, WD_SK_BTN_ACCENT_FIELD, x, 326, 150, 30);
+        set_widget(s, WD_SK_BTN_ICON_PACK, x, 422, 200, 34);
+        set_widget(s, WD_SK_BTN_ICON_PACK_CLEAR, x + 210, 422, 110, 34);
     } else if (s->tab == TAB_WIDGETS) {
-        int rw = (cw - 4 * 8) / 5;
+        int rw = (cw - 2 * 8) / 3;
         const int wbtns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
                                WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
                                WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
@@ -797,55 +838,52 @@ static void settings_layout(WdSettings *s) {
                                WD_SK_BTN_W_TRASH };
         for (int i = 0; i < 9; i++)
             set_widget(s, (WdSettingWidgetKind)wbtns[i],
-                       x + (i % 5) * (rw + 8), 116 + (i / 5) * 38, rw, 32);
-        set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 204, 60, 26);
-        set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 204, 60, 26);
-        int wy = 236;
+                       x + (i % 3) * (rw + 8), 122 + (i / 3) * 58, rw, 52);
+        set_widget(s, WD_SK_BTN_W_PREV, x + cw - 128, 324, 60, 24);
+        set_widget(s, WD_SK_BTN_W_NEXT, x + cw - 64, 324, 60, 24);
         for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_ROW_BASE + r),
-                       x, wy + r * 34, cw - 56, 30);
+                       x, 348 + r * 36, cw - 56, 32);
             set_widget(s, (WdSettingWidgetKind)(WD_SK_W_DEL_BASE + r),
-                       x + cw - 50, wy + r * 34 + 2, 48, 26);
+                       x + cw - 50, 348 + r * 36 + 3, 48, 26);
         }
-        set_widget(s, WD_SK_BTN_DIV_ADD, x, 422, 130, 32);
-        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 422, 140, 32);
+        set_widget(s, WD_SK_BTN_DIV_ADD, x, 526, 130, 32);
+        set_widget(s, WD_SK_BTN_DIV_REM, x + 140, 526, 140, 32);
     } else if (s->tab == TAB_ICONS) {
-        set_widget(s, WD_SK_I_APP, x + 56, 116, cw - 56, 28);
-        set_widget(s, WD_SK_I_ICON, x + 56, 150, cw - 56 - 86 - 8, 28);
-        set_widget(s, WD_SK_BTN_I_BROWSE, x + cw - 86, 150, 86, 28);
-        set_widget(s, WD_SK_BTN_I_APPLY, x, 190, 140, 32);
-        set_widget(s, WD_SK_BTN_I_PREV, x + cw - 128, 250, 60, 26);
-        set_widget(s, WD_SK_BTN_I_NEXT, x + cw - 64, 250, 60, 26);
+        set_widget(s, WD_SK_I_APP, x + 56, 122, cw - 56, 30);
+        set_widget(s, WD_SK_I_ICON, x + 56, 160, cw - 56 - 86 - 8, 30);
+        set_widget(s, WD_SK_BTN_I_BROWSE, x + cw - 86, 160, 86, 30);
+        set_widget(s, WD_SK_BTN_I_APPLY, x, 202, 140, 32);
+        set_widget(s, WD_SK_BTN_I_PREV, x + cw - 128, 278, 60, 24);
+        set_widget(s, WD_SK_BTN_I_NEXT, x + cw - 64, 278, 60, 24);
         for (int r = 0; r < WD_SETTINGS_ICON_ROWS; r++) {
             set_widget(s, (WdSettingWidgetKind)(WD_SK_I_ROW_BASE + r),
-                       x, 286 + r * 32, cw - 56, 28);
+                       x, 306 + r * 36, cw - 56, 32);
             set_widget(s, (WdSettingWidgetKind)(WD_SK_I_DEL_BASE + r),
-                       x + cw - 50, 286 + r * 32 + 1, 48, 26);
+                       x + cw - 50, 306 + r * 36 + 3, 48, 26);
         }
     } else if (s->tab == TAB_LAUNCHER) {
         int label_w = 60;
         int fw = cw - label_w;
-        set_widget(s, WD_SK_L_NAME, x + label_w, 116, fw, 28);
-        set_widget(s, WD_SK_L_ICON, x + label_w, 150, fw, 28);
-        set_widget(s, WD_SK_L_CMD, x + label_w, 184, fw, 28);
-        set_widget(s, WD_SK_BTN_L_DETECT, x, 224, 110, 32);
-        set_widget(s, WD_SK_BTN_L_ADD, x + 120, 224, 120, 32);
-        /* "Existing launchers" header row with pagination on the right. */
-        set_widget(s, WD_SK_BTN_L_PREV, x + cw - 128, 306, 60, 26);
-        set_widget(s, WD_SK_BTN_L_NEXT, x + cw - 64, 306, 60, 26);
+        set_widget(s, WD_SK_L_NAME, x + label_w, 124, fw, 30);
+        set_widget(s, WD_SK_L_ICON, x + label_w, 160, fw, 30);
+        set_widget(s, WD_SK_L_CMD, x + label_w, 196, fw, 30);
+        set_widget(s, WD_SK_BTN_L_DETECT, x, 238, 110, 32);
+        set_widget(s, WD_SK_BTN_L_ADD, x + 120, 238, 120, 32);
+        set_widget(s, WD_SK_BTN_L_PREV, x + cw - 128, 328, 60, 24);
+        set_widget(s, WD_SK_BTN_L_NEXT, x + cw - 64, 328, 60, 24);
         for (int r = 0; r < WD_SETTINGS_LAUNCHER_ROWS; r++) {
             set_widget(s, (WdSettingWidgetKind)(WD_SK_L_ROW_BASE + r),
-                       x, 342 + r * 34, cw - 56, 30);
+                       x, 354 + r * 36, cw - 56, 32);
             set_widget(s, (WdSettingWidgetKind)(WD_SK_L_DEL_BASE + r),
-                       x + cw - 50, 342 + r * 34 + 2, 48, 26);
+                       x + cw - 50, 354 + r * 36 + 3, 48, 26);
         }
-    } else if (s->tab == TAB_CONFIG) {
-        set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, 118, 240, 34);
-        set_widget(s, WD_SK_BTN_IMPORT, x, 162, 240, 34);
-        set_widget(s, WD_SK_BTN_EXPORT, x, 206, 240, 34);
     } else if (s->tab == TAB_ABOUT) {
-        set_widget(s, WD_SK_BTN_ABOUT_GITHUB, x, 348, 230, 34);
-        set_widget(s, WD_SK_BTN_ABOUT_UPDATE, x + cw - 140, 438, 140, 34);
+        set_widget(s, WD_SK_BTN_ABOUT_GITHUB, x, 326, 230, 32);
+        set_widget(s, WD_SK_BTN_ABOUT_UPDATE, x + cw - 140, 392, 140, 32);
+        set_widget(s, WD_SK_BTN_OPEN_CONFIG, x, 490, 170, 32);
+        set_widget(s, WD_SK_BTN_IMPORT, x + 180, 490, 120, 32);
+        set_widget(s, WD_SK_BTN_EXPORT, x + 310, 490, 120, 32);
     }
 }
 
@@ -915,9 +953,44 @@ static bool is_slider_kind(int k) {
 #define M3_ERROR            0.949,0.722,0.710,1.0
 #define M3_TERTIARY         0.490,0.847,0.749,1.0
 
+/* Runtime accent color: comes from cfg->accent_color, so the settings UI
+ * and menus/dock highlights can be recolored by the user. */
+static double g_acc[3] = { 0.2078, 0.5176, 0.8941 };
+static double g_acc_txt[3] = { 0.2078, 0.5176, 0.8941 };
+static double g_acc_on[3] = { 1.0, 1.0, 1.0 };
+
+static void ui_accent_init(uint32_t color) {
+    double r = ((color >> 24) & 0xFF) / 255.0;
+    double g = ((color >> 16) & 0xFF) / 255.0;
+    double b = ((color >> 8) & 0xFF) / 255.0;
+    g_acc[0] = r; g_acc[1] = g; g_acc[2] = b;
+    double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    if (lum > 0.60) {
+        g_acc_on[0] = 0.08; g_acc_on[1] = 0.08; g_acc_on[2] = 0.08;
+    } else {
+        g_acc_on[0] = 1.0; g_acc_on[1] = 1.0; g_acc_on[2] = 1.0;
+    }
+    if (lum < 0.35) {
+        g_acc_txt[0] = r + (1.0 - r) * 0.55;
+        g_acc_txt[1] = g + (1.0 - g) * 0.55;
+        g_acc_txt[2] = b + (1.0 - b) * 0.55;
+    } else {
+        g_acc_txt[0] = r; g_acc_txt[1] = g; g_acc_txt[2] = b;
+    }
+}
+static void set_accent(cairo_t *cr, double alpha) {
+    cairo_set_source_rgba(cr, g_acc[0], g_acc[1], g_acc[2], alpha);
+}
+static void set_accent_txt(cairo_t *cr, double alpha) {
+    cairo_set_source_rgba(cr, g_acc_txt[0], g_acc_txt[1], g_acc_txt[2], alpha);
+}
+static void set_on_accent(cairo_t *cr, double alpha) {
+    cairo_set_source_rgba(cr, g_acc_on[0], g_acc_on[1], g_acc_on[2], alpha);
+}
+
 static void draw_section(cairo_t *cr, int x, int y, const char *label) {
     text_set_font(cr, 13.0, 1);
-    cairo_set_source_rgba(cr, M3_PRIMARY);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     text_draw(cr, x, y, label);
     text_set_font(cr, 13.0, 0);
 }
@@ -948,7 +1021,7 @@ static void draw_text_field(cairo_t *cr, int x, int y, int w, int h,
     if (editing) {
         cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_set_line_width(cr, 2.0);
         cairo_stroke(cr);
     } else {
@@ -968,7 +1041,7 @@ static void draw_text_field(cairo_t *cr, int x, int y, int w, int h,
         memcpy(pr, value, (size_t)n);
         pr[n] = '\0';
         double cx = x + 12 + text_width(13.0, pr) + 1;
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_rectangle(cr, cx, y + (h - 15) / 2.0, 1.8, 15);
         cairo_fill(cr);
     }
@@ -979,7 +1052,7 @@ static void draw_radio(cairo_t *cr, int x, int y, int w, int h,
                        const char *label, bool selected, bool hover) {
     rounded_rect(cr, x, y, w, h, h / 2.0);
     if (selected) {
-        cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
+        set_accent(cr, 1.0);
         cairo_fill(cr);
     } else {
         if (hover) {
@@ -994,7 +1067,7 @@ static void draw_radio(cairo_t *cr, int x, int y, int w, int h,
     }
     text_set_font(cr, 13.0, 0);
     if (selected)
-        cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
+        set_on_accent(cr, 1.0);
     else
         cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     double tw = text_width(13.0, label);
@@ -1019,7 +1092,7 @@ static void draw_check(cairo_t *cr, int x, int y, int w, int h,
     double ty = y + (h - th) / 2.0;
     rounded_rect(cr, tx, ty, tw, th, th / 2);
     if (checked) {
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_fill(cr);
     } else {
         cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
@@ -1031,8 +1104,10 @@ static void draw_check(cairo_t *cr, int x, int y, int w, int h,
     double kr = checked ? 12.0 : 8.0;
     double kx = checked ? tx + tw - 4 - 12.0 : tx + 4 + 8.0;
     double ky = ty + th / 2.0;
-    cairo_set_source_rgba(cr, checked ? 0.024 : 0.769, checked ? 0.180 : 0.780,
-                          checked ? 0.435 : 0.773, 1.0);
+    if (checked)
+        set_on_accent(cr, 1.0);
+    else
+        cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 1.0);
     cairo_new_sub_path(cr);
     cairo_arc(cr, kx, ky, kr, 0, 2 * M_PI);
     cairo_fill(cr);
@@ -1059,7 +1134,7 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
     cairo_fill_preserve(cr);
     if (editing) {
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_set_line_width(cr, 2);
         cairo_stroke(cr);
     } else {
@@ -1077,7 +1152,7 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
         memcpy(pr, shown, (size_t)n);
         pr[n] = '\0';
         double cur_x = box_x + 8 + text_width(13.0, pr) + 1;
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_rectangle(cr, cur_x, y + 5, 1.6, 14);
         cairo_fill(cr);
     } else {
@@ -1096,13 +1171,13 @@ static void draw_slider(cairo_t *cr, int x, int y, int w, int h, int value,
     cairo_fill(cr);
     if (w * frac > 1.0) {
         rounded_rect(cr, x, ty - 2, w * frac, 4, 2);
-        cairo_set_source_rgba(cr, M3_PRIMARY);
+        set_accent(cr, 1.0);
         cairo_fill(cr);
     }
     double kx = x + w * frac;
     cairo_new_sub_path(cr);
     cairo_arc(cr, kx, ty, drag ? 9.0 : 8.0, 0, 2 * M_PI);
-    cairo_set_source_rgba(cr, M3_PRIMARY);
+    set_accent(cr, 1.0);
     cairo_fill(cr);
 }
 
@@ -1111,22 +1186,20 @@ static void draw_button(cairo_t *cr, int x, int y, int w, int h,
                         const char *label, bool hover, bool accent) {
     rounded_rect(cr, x, y, w, h, h / 2.0);
     if (accent) {
-        cairo_set_source_rgba(cr, hover ? 0.73 : 0.659, hover ? 0.84 : 0.780,
-                              hover ? 0.99 : 0.980, 1.0);
+        set_accent(cr, hover ? 1.0 : 0.92);
         cairo_fill(cr);
     } else {
-        if (hover) {
-            cairo_set_source_rgba(cr, 0.06, 0.36, 0.56, 1.0);
-        } else {
-            cairo_set_source_rgba(cr, 0.0, 0.29, 0.467, 1.0);
-        }
+        if (hover)
+            cairo_set_source_rgba(cr, 0.30, 0.32, 0.33, 1.0);
+        else
+            cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill(cr);
     }
     text_set_font(cr, 13.0, 1);
     if (accent)
-        cairo_set_source_rgba(cr, M3_ON_PRIMARY);
+        set_on_accent(cr, 1.0);
     else
-        cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
     double tw = text_width(13.0, label);
     text_draw(cr, x + (w - tw) / 2.0, y + h / 2.0 + 5, label);
     text_set_font(cr, 13.0, 0);
@@ -1251,38 +1324,83 @@ static void draw_tab_icon(cairo_t *cr, int idx, double cx, double cy) {
 }
 
 static void paint_tabs(WdSettings *s, cairo_t *cr) {
-    static const char *names[9] = { "位置", "尺寸", "行为", "美化", "组件",
-                                    "图标", "启动器", "配置", "关于" };
-    /* App mark + title in the navigation drawer header. */
+    static const char *names[7] = { "常规", "行为", "外观", "组件",
+                                    "图标", "启动器", "关于" };
+    static const int icons[7] = { 0, 2, 3, 4, 5, 6, 8 };
     waydock_logo_draw(cr, 16, 16, 32);
     text_set_font(cr, 16.0, 1);
     cairo_set_source_rgba(cr, M3_ON_SURFACE);
     text_draw(cr, 56, 32, "Waydock");
-    text_set_font(cr, 12.0, 0);
+    text_set_font(cr, 11.0, 0);
     cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     text_draw(cr, 56, 49, "设置");
 
-    for (int i = 0; i < 9; i++) {
-        const WdSettingWidget *t = &s->widgets[WD_SK_TAB_POS + i];
+    /* Search box. */
+    const WdSettingWidget *sf = &s->widgets[WD_SK_SEARCH];
+    rounded_rect(cr, sf->x, sf->y, sf->w, sf->h, 10);
+    cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
+    cairo_fill_preserve(cr);
+    if (s->search_active) {
+        set_accent(cr, 1.0);
+        cairo_set_line_width(cr, 2);
+    } else {
+        cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
+        cairo_set_line_width(cr, 1);
+    }
+    cairo_stroke(cr);
+    /* magnifier icon */
+    cairo_save(cr);
+    cairo_set_line_width(cr, 1.6);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, sf->x + 20, sf->y + sf->h / 2.0 - 1, 5.0, 0, 2 * M_PI);
+    cairo_stroke(cr);
+    cairo_move_to(cr, sf->x + 24, sf->y + sf->h / 2.0 + 3);
+    cairo_line_to(cr, sf->x + 28, sf->y + sf->h / 2.0 + 7);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+    text_set_font(cr, 13.0, 0);
+    if (s->search_buf[0])
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    else
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    const char *shown = s->search_buf[0] ? s->search_buf : "搜索设置";
+    draw_text_clip(cr, sf->x + 38, sf->y + sf->h / 2.0 + 5, sf->w - 48, 13.0,
+                   shown);
+    if (s->search_active) {
+        char pr[64];
+        int n = s->search_cursor < (int)sizeof(pr) - 1 ? s->search_cursor
+                                                       : (int)sizeof(pr) - 1;
+        if (n < 0) n = 0;
+        memcpy(pr, s->search_buf, (size_t)n);
+        pr[n] = '\0';
+        double cx = sf->x + 38 + text_width(13.0, pr) + 1;
+        set_accent(cr, 1.0);
+        cairo_rectangle(cr, cx, sf->y + 10, 1.8, 18);
+        cairo_fill(cr);
+    }
+
+    for (int i = 0; i < TAB_COUNT; i++) {
+        const WdSettingWidget *t = &s->widgets[WD_SK_TAB_GENERAL + i];
         bool active = (s->tab == i);
-        bool hover = (s->hover == WD_SK_TAB_POS + i);
+        bool hover = (s->hover == WD_SK_TAB_GENERAL + i);
         if (active) {
-            rounded_rect(cr, t->x, t->y, t->w, t->h, t->h / 2.0);
-            cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
+            rounded_rect(cr, t->x, t->y, t->w, t->h, 10);
+            set_accent(cr, 0.22);
             cairo_fill(cr);
         } else if (hover) {
-            rounded_rect(cr, t->x, t->y, t->w, t->h, t->h / 2.0);
+            rounded_rect(cr, t->x, t->y, t->w, t->h, 10);
             cairo_set_source_rgba(cr, 1, 1, 1, 0.07);
             cairo_fill(cr);
         }
         if (active)
-            cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
+            set_accent_txt(cr, 1.0);
         else
             cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-        draw_tab_icon(cr, i, t->x + 20, t->y + t->h / 2.0);
+        draw_tab_icon(cr, icons[i], t->x + 20, t->y + t->h / 2.0);
         text_set_font(cr, 13.0, active ? 1 : 0);
         if (active)
-            cairo_set_source_rgba(cr, M3_ON_SECONDARY_CONT);
+            set_accent_txt(cr, 1.0);
         else
             cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
         text_draw(cr, t->x + 38, t->y + t->h / 2.0 + 5, names[i]);
@@ -1296,20 +1414,25 @@ static void paint_tabs(WdSettings *s, cairo_t *cr) {
     text_set_font(cr, 13.0, 0);
 }
 
-static void paint_pos_page(WdSettings *s, cairo_t *cr) {
+static const uint32_t accent_presets[WD_SETTINGS_ACCENT_COUNT] = {
+    0x3584E4FF, 0x9141ACFF, 0x2190A4FF, 0x3A944AFF,
+    0xE66100FF, 0xC01C28FF, 0xD56199FF, 0x9A9996FF,
+};
+
+static void paint_general_page(WdSettings *s, cairo_t *cr) {
     static const char *pos_labels[4] = { "底部", "顶部", "左侧", "右侧" };
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 84);
-    draw_section(cr, SETTINGS_CX, 108, "停靠位置");
+    static const char *align_labels[3] = { "居中", "起始", "末尾" };
+    int x = SETTINGS_CX;
+
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 132);
+    draw_section(cr, x, 110, "停靠位置");
     for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[WD_SK_POS_BOTTOM + i];
         draw_radio(cr, wd->x, wd->y, wd->w, wd->h, pos_labels[i],
                    s->cfg->position == (WdPosition)i,
                    s->hover == WD_SK_POS_BOTTOM + i);
     }
-
-    static const char *align_labels[3] = { "居中", "起始", "末尾" };
-    draw_card(cr, SETTINGS_CARD_X, 182, SETTINGS_CARD_W, 84);
-    draw_section(cr, SETTINGS_CX, 202, "对齐方式");
+    draw_section(cr, x, 166, "对齐方式");
     for (int i = 0; i < 3; i++) {
         const WdSettingWidget *wd = &s->widgets[WD_SK_ALIGN_CENTER + i];
         draw_radio(cr, wd->x, wd->y, wd->w, wd->h, align_labels[i],
@@ -1317,25 +1440,13 @@ static void paint_pos_page(WdSettings *s, cairo_t *cr) {
                    s->hover == WD_SK_ALIGN_CENTER + i);
     }
 
-    draw_card(cr, SETTINGS_CARD_X, 276, SETTINGS_CARD_W, 96);
-    draw_section(cr, SETTINGS_CX, 296, "外边距");
-    const WdSettingWidget *mg = &s->widgets[WD_SK_SLIDER_MARGIN];
-    draw_slider(cr, mg->x, mg->y, mg->w, mg->h,
-                slider_get(s->cfg, WD_SK_SLIDER_MARGIN),
-                slider_min(WD_SK_SLIDER_MARGIN),
-                slider_max(WD_SK_SLIDER_MARGIN), "与屏幕边缘的距离",
-                s->drag == WD_SK_SLIDER_MARGIN,
-                s->edit_kind == WD_SK_SLIDER_MARGIN,
-                s->edit_buf, s->edit_cursor);
-}
-
-static void paint_size_page(WdSettings *s, cairo_t *cr) {
-    static const int kinds[3] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
-                                  WD_SK_SLIDER_PADDING };
-    static const char *labels[3] = { "厚度", "图标大小", "内边距" };
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 208);
-    draw_section(cr, SETTINGS_CX, 108, "尺寸与图标");
-    for (int i = 0; i < 3; i++) {
+    draw_card(cr, SETTINGS_CARD_X, 236, SETTINGS_CARD_W, 250);
+    draw_section(cr, x, 256, "尺寸与边距");
+    static const int kinds[4] = { WD_SK_SLIDER_THICKNESS, WD_SK_SLIDER_ICON,
+                                  WD_SK_SLIDER_PADDING, WD_SK_SLIDER_MARGIN };
+    static const char *labels[4] = { "Dock 厚度", "图标大小", "内边距",
+                                     "与屏幕边缘的距离" };
+    for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[kinds[i]];
         draw_slider(cr, wd->x, wd->y, wd->w, wd->h,
                     slider_get(s->cfg, (WdSettingWidgetKind)kinds[i]),
@@ -1347,34 +1458,33 @@ static void paint_size_page(WdSettings *s, cairo_t *cr) {
 }
 
 static void paint_behavior_page(WdSettings *s, cairo_t *cr) {
-    static const char *labels[3] = { "显示运行中的应用", "窗口数量角标",
-                                     "点击激活窗口" };
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 206);
-    draw_section(cr, SETTINGS_CX, 108, "常规");
-    cairo_set_source_rgba(cr, 1, 1, 1, 0.05);
-    cairo_rectangle(cr, SETTINGS_CX + 12, 174, SETTINGS_CW - 24, 1);
-    cairo_fill(cr);
-    cairo_rectangle(cr, SETTINGS_CX + 12, 232, SETTINGS_CW - 24, 1);
-    cairo_fill(cr);
-    for (int i = 0; i < 3; i++) {
-        const WdSettingWidget *wd = &s->widgets[WD_SK_TOGGLE_RUNNING + i];
-        bool checked = false;
-        switch (WD_SK_TOGGLE_RUNNING + i) {
-        case WD_SK_TOGGLE_RUNNING: checked = s->cfg->show_running; break;
-        case WD_SK_TOGGLE_COUNT:   checked = s->cfg->show_window_count; break;
-        case WD_SK_TOGGLE_CLICK:   checked = s->cfg->click_activate; break;
-        default: break;
+    static const char *labels[4] = { "显示运行中的应用", "窗口数量角标",
+                                     "点击激活窗口", "图标动画（启动跳动）" };
+    static const int kinds[4] = { WD_SK_TOGGLE_RUNNING, WD_SK_TOGGLE_COUNT,
+                                  WD_SK_TOGGLE_CLICK, WD_SK_TOGGLE_ANIM };
+    bool checked[4] = { s->cfg->show_running, s->cfg->show_window_count,
+                        s->cfg->click_activate, s->cfg->animations };
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 268);
+    draw_section(cr, SETTINGS_CX, 112, "行为与动画");
+    for (int i = 0; i < 4; i++) {
+        const WdSettingWidget *wd = &s->widgets[kinds[i]];
+        draw_check(cr, wd->x, wd->y, wd->w, wd->h, labels[i], checked[i],
+                   s->hover == kinds[i]);
+        if (i < 3) {
+            cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
+            cairo_rectangle(cr, wd->x + 14, wd->y + wd->h + 3,
+                            wd->w - 28, 1);
+            cairo_fill(cr);
         }
-        draw_check(cr, wd->x, wd->y, wd->w, wd->h, labels[i], checked,
-                   s->hover == WD_SK_TOGGLE_RUNNING + i);
     }
 }
 
-static void paint_beauty_page(WdSettings *s, cairo_t *cr) {
+static void paint_appearance_page(WdSettings *s, cairo_t *cr) {
     static const char *labels[4] = { "纯色", "亚克力", "毛玻璃",
                                      "液态玻璃" };
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 152);
-    draw_section(cr, SETTINGS_CX, 108, "视觉效果");
+    int x = SETTINGS_CX;
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 138);
+    draw_section(cr, x, 112, "背景效果");
     for (int i = 0; i < 4; i++) {
         const WdSettingWidget *wd = &s->widgets[WD_SK_EFFECT_NONE + i];
         draw_radio(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
@@ -1382,58 +1492,125 @@ static void paint_beauty_page(WdSettings *s, cairo_t *cr) {
                    s->hover == WD_SK_EFFECT_NONE + i);
     }
 
-    const WdSettingWidget *anim = &s->widgets[WD_SK_TOGGLE_ANIM];
-    draw_check(cr, anim->x, anim->y, anim->w, anim->h,
-               "图标动画（悬停放大 / 启动跳动）", s->cfg->animations,
-               s->hover == WD_SK_TOGGLE_ANIM);
+    draw_card(cr, SETTINGS_CARD_X, 240, SETTINGS_CARD_W, 140);
+    draw_section(cr, x, 260, "主题色");
+    uint32_t cur = s->cfg->accent_color & 0xFFFFFF00u;
+    for (int i = 0; i < WD_SETTINGS_ACCENT_COUNT; i++) {
+        const WdSettingWidget *wd = &s->widgets[WD_SK_BTN_ACCENT_BASE + i];
+        uint32_t c = accent_presets[i];
+        double r = ((c >> 24) & 0xFF) / 255.0;
+        double g = ((c >> 16) & 0xFF) / 255.0;
+        double b = ((c >> 8) & 0xFF) / 255.0;
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, wd->x + wd->w / 2.0, wd->y + wd->h / 2.0,
+                  wd->w / 2.0, 0, 2 * M_PI);
+        cairo_set_source_rgba(cr, r, g, b, 1.0);
+        cairo_fill(cr);
+        if ((c & 0xFFFFFF00u) == cur || s->hover == WD_SK_BTN_ACCENT_BASE + i) {
+            cairo_new_sub_path(cr);
+            cairo_arc(cr, wd->x + wd->w / 2.0, wd->y + wd->h / 2.0,
+                      wd->w / 2.0 - 1.0, 0, 2 * M_PI);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.95);
+            cairo_set_line_width(cr, 2.0);
+            cairo_stroke(cr);
+        }
+        if ((c & 0xFFFFFF00u) == cur) {
+            double cx = wd->x + wd->w / 2.0, cy = wd->y + wd->h / 2.0;
+            double lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            cairo_set_source_rgba(cr, lum > 0.6 ? 0.08 : 1.0,
+                                  lum > 0.6 ? 0.08 : 1.0,
+                                  lum > 0.6 ? 0.08 : 1.0, 1.0);
+            cairo_set_line_width(cr, 2.0);
+            cairo_move_to(cr, cx - 5, cy);
+            cairo_line_to(cr, cx - 1, cy + 4);
+            cairo_line_to(cr, cx + 6, cy - 4);
+            cairo_stroke(cr);
+        }
+    }
+    const WdSettingWidget *af = &s->widgets[WD_SK_BTN_ACCENT_FIELD];
+    char hex[16];
+    if (!s->accent_editing)
+        snprintf(hex, sizeof(hex), "#%06X", cur >> 8);
+    const char *shown = s->accent_editing ? s->accent_buf : hex;
+    draw_text_field(cr, af->x, af->y, af->w, af->h, shown, s->accent_editing,
+                    s->accent_cursor);
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    text_draw(cr, af->x + af->w + 14, af->y + af->h / 2.0 + 4.5,
+              "自定义颜色  #RRGGBB");
 
-    draw_card(cr, SETTINGS_CARD_X, 250, SETTINGS_CARD_W, 166);
-    draw_section(cr, SETTINGS_CX, 270, "图标包");
     const WdSettingWidget *pack = &s->widgets[WD_SK_BTN_ICON_PACK];
+    const WdSettingWidget *clr = &s->widgets[WD_SK_BTN_ICON_PACK_CLEAR];
+    draw_card(cr, SETTINGS_CARD_X, 392, SETTINGS_CARD_W, 150);
+    draw_section(cr, x, 412, "图标包");
     draw_button(cr, pack->x, pack->y, pack->w, pack->h, "选择图标包目录…",
                 s->hover == WD_SK_BTN_ICON_PACK, true);
-    const WdSettingWidget *clr = &s->widgets[WD_SK_BTN_ICON_PACK_CLEAR];
-    draw_button(cr, clr->x, clr->y, clr->w, clr->h, "恢复默认",
+    draw_button(cr, clr->x, clr->y, clr->w, clr->h, "恢复默认图标",
                 s->hover == WD_SK_BTN_ICON_PACK_CLEAR, false);
-
     int ty = pack->y + pack->h + 28;
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.62, 0.66, 0.74, 1.0);
-    text_draw(cr, SETTINGS_CX, ty, "当前图标包");
-    cairo_set_source_rgba(cr, 0.88, 0.90, 0.96, 1.0);
-    if (s->cfg->icon_pack && *s->cfg->icon_pack) {
-        draw_path_tail(cr, SETTINGS_CX, ty + 20, SETTINGS_CW, 12.0,
-                       s->cfg->icon_pack);
-    } else {
-        text_draw(cr, SETTINGS_CX, ty + 20, "系统默认图标主题");
-    }
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    text_draw(cr, x, ty, "当前图标包");
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    if (s->cfg->icon_pack && *s->cfg->icon_pack)
+        draw_path_tail(cr, x, ty + 20, SETTINGS_CW, 12.0, s->cfg->icon_pack);
+    else
+        text_draw(cr, x, ty + 20, "系统默认图标主题");
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
-    draw_text_clip(cr, SETTINGS_CX, ty + 48, SETTINGS_CW, 12.0,
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    draw_text_clip(cr, x, ty + 46, SETTINGS_CW, 12.0,
                    "图标包目录中的 SVG / PNG 图标将优先于系统主题");
 }
 
+static int widget_kind_from_entry(const char *entry) {
+    if (!entry || strncmp(entry, "widget|", 7) != 0) return -1;
+    const char *t = entry + 7;
+    if (!strcmp(t, "clock")) return WD_WIDGET_CLOCK;
+    if (!strcmp(t, "date")) return WD_WIDGET_DATE;
+    if (!strcmp(t, "cpu")) return WD_WIDGET_CPU;
+    if (!strcmp(t, "mem")) return WD_WIDGET_MEM;
+    if (!strcmp(t, "disk")) return WD_WIDGET_DISK;
+    if (!strcmp(t, "net")) return WD_WIDGET_NET;
+    if (!strcmp(t, "uptime")) return WD_WIDGET_UPTIME;
+    if (!strcmp(t, "battery")) return WD_WIDGET_BATTERY;
+    if (!strcmp(t, "trash")) return WD_WIDGET_TRASH;
+    return -1;
+}
+
 static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 104);
-    draw_section(cr, SETTINGS_CX, 108, "添加小组件");
+    int x = SETTINGS_CX, cw = SETTINGS_CW;
     const int btns[9] = { WD_SK_BTN_W_CLOCK, WD_SK_BTN_W_DATE,
                           WD_SK_BTN_W_CPU,   WD_SK_BTN_W_MEM,
                           WD_SK_BTN_W_DISK,  WD_SK_BTN_W_NET,
                           WD_SK_BTN_W_UPTIME, WD_SK_BTN_W_BAT,
                           WD_SK_BTN_W_TRASH };
+    const int kinds[9] = { WD_WIDGET_CLOCK, WD_WIDGET_DATE, WD_WIDGET_CPU,
+                           WD_WIDGET_MEM, WD_WIDGET_DISK, WD_WIDGET_NET,
+                           WD_WIDGET_UPTIME, WD_WIDGET_BATTERY,
+                           WD_WIDGET_TRASH };
     const char *labels[9] = { "时钟", "日期", "CPU", "内存", "磁盘",
                               "网络", "运行时间", "电池", "回收站" };
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 214);
+    draw_section(cr, x, 112, "添加组件");
     for (int i = 0; i < 9; i++) {
         const WdSettingWidget *wd = &s->widgets[btns[i]];
-        draw_button(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
-                    s->hover == btns[i], true);
+        rounded_rect(cr, wd->x, wd->y, wd->w, wd->h, 12);
+        if (s->hover == btns[i])
+            cairo_set_source_rgba(cr, 0.26, 0.28, 0.30, 1.0);
+        else
+            cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
+        cairo_fill(cr);
+        dock_paint_widget_preview(cr, kinds[i], wd->x + 5, wd->y + 5, 42, 42);
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        draw_text_clip(cr, wd->x + 54, wd->y + 31, wd->w - 58, 13.0,
+                       labels[i]);
     }
 
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_W_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_W_NEXT];
-    const WdSettingWidget *row0 = &s->widgets[WD_SK_W_ROW_BASE];
-    draw_card(cr, SETTINGS_CARD_X, 202, SETTINGS_CARD_W, 184);
-    draw_section(cr, SETTINGS_CX, 222, "已添加的小组件");
+    draw_card(cr, SETTINGS_CARD_X, 318, SETTINGS_CARD_W, 184);
+    draw_section(cr, x, 338, "已添加组件");
     int total = layout_count_prefix(s->cfg, "widget|");
     if (total > WD_SETTINGS_WIDGET_ROWS) {
         draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
@@ -1443,9 +1620,8 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
     }
     if (total <= 0) {
         text_set_font(cr, 12.0, 0);
-        cairo_set_source_rgba(cr, 0.6, 0.62, 0.68, 1.0);
-        text_draw(cr, row0->x, row0->y + 18,
-                  "还没有小组件：点击上方按钮添加");
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, x, 382, "还没有组件：点击上方预览卡片添加");
     }
     int start = s->widget_page * WD_SETTINGS_WIDGET_ROWS;
     for (int r = 0; r < WD_SETTINGS_WIDGET_ROWS; r++) {
@@ -1453,16 +1629,20 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
         if (li < 0) break;
         const WdSettingWidget *row = &s->widgets[WD_SK_W_ROW_BASE + r];
         if (s->hover == WD_SK_W_ROW_BASE + r) {
-            rounded_rect(cr, row->x, row->y, row->w, row->h, 6);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+            rounded_rect(cr, row->x, row->y, row->w, row->h, 10);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
             cairo_fill(cr);
         }
+        int kind = widget_kind_from_entry(s->cfg->layout[li]);
+        if (kind >= 0)
+            dock_paint_widget_preview(cr, kind, row->x + 3, row->y + 1, 30, 30);
         char line[160];
-        snprintf(line, sizeof(line), "小组件  ·  %s",
+        snprintf(line, sizeof(line), "%s",
                  widget_label_from_entry(s->cfg->layout[li]));
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.9, 0.92, 0.96, 1.0);
-        draw_text_clip(cr, row->x + 8, row->y + 20, row->w - 16, 13.0, line);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        draw_text_clip(cr, row->x + 40, row->y + 21, row->w - 44, 13.0,
+                       line);
         const WdSettingWidget *del = &s->widgets[WD_SK_W_DEL_BASE + r];
         draw_button(cr, del->x, del->y, del->w, del->h, "删除",
                     s->hover == WD_SK_W_DEL_BASE + r, false);
@@ -1470,36 +1650,34 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
 
     const WdSettingWidget *dadd = &s->widgets[WD_SK_BTN_DIV_ADD];
     const WdSettingWidget *drem = &s->widgets[WD_SK_BTN_DIV_REM];
-    draw_card(cr, SETTINGS_CARD_X, 396, SETTINGS_CARD_W, 100);
-    draw_section(cr, SETTINGS_CX, 414, "分区（分隔线）");
-    draw_button(cr, dadd->x, dadd->y, dadd->w, dadd->h, "添加分区",
+    draw_card(cr, SETTINGS_CARD_X, 514, SETTINGS_CARD_W, 64);
+    draw_button(cr, dadd->x, dadd->y, dadd->w, dadd->h, "添加分隔线",
                 s->hover == WD_SK_BTN_DIV_ADD, true);
-    draw_button(cr, drem->x, drem->y, drem->w, drem->h, "删除末尾分区",
+    draw_button(cr, drem->x, drem->y, drem->w, drem->h, "删除末尾分隔线",
                 s->hover == WD_SK_BTN_DIV_REM, false);
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
-    draw_text_clip(cr, SETTINGS_CX, 470, SETTINGS_CW, 12.0,
-                   "可直接在 dock 上编辑分区：拖动分隔线，或右键图标/空白处");
-    draw_status_line(cr, SETTINGS_CX, 490, SETTINGS_CW, s->status,
-                     s->status_ok);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    draw_text_clip(cr, drem->x + drem->w + 12, dadd->y + 20,
+                   x + cw - (drem->x + drem->w) - 12, 12.0,
+                   "也可在 Dock 上右键编辑分区");
 }
 
 static void paint_icons_page(WdSettings *s, cairo_t *cr) {
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 150);
-    draw_section(cr, SETTINGS_CX, 108, "自定义图标");
-    static const char *flabels[2] = { "应用", "图标" };
+    int x = SETTINGS_CX;
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 168);
+    draw_section(cr, x, 112, "自定义应用图标");
+    const char *flabels[2] = { "应用", "图标" };
     const int fkinds[2] = { WD_SK_I_APP, WD_SK_I_ICON };
     for (int i = 0; i < 2; i++) {
         const WdSettingWidget *wd = &s->widgets[fkinds[i]];
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 1.0);
-        text_draw(cr, SETTINGS_CX + 4, wd->y + 19, flabels[i]);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, x + 4, wd->y + 20, flabels[i]);
         bool editing = (s->icon_edit_field == i + 1);
         const char *val = i == 0 ? s->i_app : s->i_icon;
         draw_text_field(cr, wd->x, wd->y, wd->w, wd->h, val, editing,
                         s->i_cursor);
     }
-
     const WdSettingWidget *browse = &s->widgets[WD_SK_BTN_I_BROWSE];
     draw_button(cr, browse->x, browse->y, browse->w, browse->h, "浏览…",
                 s->hover == WD_SK_BTN_I_BROWSE, false);
@@ -1507,15 +1685,15 @@ static void paint_icons_page(WdSettings *s, cairo_t *cr) {
     draw_button(cr, abtn->x, abtn->y, abtn->w, abtn->h, "添加/更新图标",
                 s->hover == WD_SK_BTN_I_APPLY, true);
     text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.55, 0.58, 0.66, 1.0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     draw_text_clip(cr, abtn->x + abtn->w + 12, abtn->y + 21,
-                   SETTINGS_CW - abtn->w - 20, 12.0,
+                   x + SETTINGS_CW - abtn->x - abtn->w - 20, 12.0,
                    "支持图片路径或图标包内的图标名");
 
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_I_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_I_NEXT];
-    draw_card(cr, SETTINGS_CARD_X, 248, SETTINGS_CARD_W, 240);
-    draw_section(cr, SETTINGS_CX, 268, "自定义图标列表");
+    draw_card(cr, SETTINGS_CARD_X, 272, SETTINGS_CARD_W, 238);
+    draw_section(cr, x, 292, "自定义图标列表");
     int total = s->cfg->icon_override_count;
     if (total > WD_SETTINGS_ICON_ROWS) {
         draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
@@ -1527,8 +1705,8 @@ static void paint_icons_page(WdSettings *s, cairo_t *cr) {
     const WdSettingWidget *row0 = &s->widgets[WD_SK_I_ROW_BASE];
     if (total <= 0) {
         text_set_font(cr, 12.0, 0);
-        cairo_set_source_rgba(cr, 0.6, 0.62, 0.68, 1.0);
-        text_draw(cr, SETTINGS_CX, row0->y + 18,
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, x, row0->y + 20,
                   "还没有自定义图标：填写应用 ID 与图标后点击添加");
     }
     for (int r = 0; r < WD_SETTINGS_ICON_ROWS; r++) {
@@ -1536,8 +1714,8 @@ static void paint_icons_page(WdSettings *s, cairo_t *cr) {
         if (idx >= total) break;
         const WdSettingWidget *row = &s->widgets[WD_SK_I_ROW_BASE + r];
         if (s->hover == WD_SK_I_ROW_BASE + r) {
-            rounded_rect(cr, row->x, row->y, row->w, row->h, 6);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+            rounded_rect(cr, row->x, row->y, row->w, row->h, 10);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
             cairo_fill(cr);
         }
         char appid[160], icon[300], line[520];
@@ -1545,55 +1723,51 @@ static void paint_icons_page(WdSettings *s, cairo_t *cr) {
                        icon, sizeof(icon));
         snprintf(line, sizeof(line), "%s  →  %s", appid, icon);
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.9, 0.92, 0.96, 1.0);
-        draw_text_clip(cr, row->x + 8, row->y + 19, row->w - 16, 13.0, line);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        draw_text_clip(cr, row->x + 10, row->y + 21, row->w - 20, 13.0, line);
         const WdSettingWidget *del = &s->widgets[WD_SK_I_DEL_BASE + r];
         draw_button(cr, del->x, del->y, del->w, del->h, "删除",
                     s->hover == WD_SK_I_DEL_BASE + r, false);
     }
-    draw_status_line(cr, SETTINGS_CX, 470, SETTINGS_CW, s->status,
-                     s->status_ok);
+    draw_status_line(cr, x, 532, SETTINGS_CW, s->status, s->status_ok);
 }
 
 static void paint_launcher_page(WdSettings *s, cairo_t *cr) {
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 206);
-    draw_section(cr, SETTINGS_CX, 108, "程序坞启动项");
-
-    static const char *flabels[3] = { "名称", "图标", "命令" };
+    int x = SETTINGS_CX;
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 218);
+    draw_section(cr, x, 112, "程序坞启动项");
+    const char *flabels[3] = { "名称", "图标", "命令" };
     const int kinds[3] = { WD_SK_L_NAME, WD_SK_L_ICON, WD_SK_L_CMD };
     for (int i = 0; i < 3; i++) {
         const WdSettingWidget *wd = &s->widgets[kinds[i]];
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.72, 0.76, 0.84, 1.0);
-        text_draw(cr, SETTINGS_CX + 4, wd->y + 19, flabels[i]);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, x + 4, wd->y + 20, flabels[i]);
         bool editing = (s->launcher_edit_field == i + 1);
-        const char *val =
-            i == 0 ? s->l_name : (i == 1 ? s->l_icon : s->l_cmd);
+        const char *val = i == 0 ? s->l_name : (i == 1 ? s->l_icon : s->l_cmd);
         draw_text_field(cr, wd->x, wd->y, wd->w, wd->h, val, editing,
                         s->l_cursor);
     }
-
     const WdSettingWidget *det = &s->widgets[WD_SK_BTN_L_DETECT];
     const WdSettingWidget *add = &s->widgets[WD_SK_BTN_L_ADD];
     draw_button(cr, det->x, det->y, det->w, det->h, "自动检测",
                 s->hover == WD_SK_BTN_L_DETECT, false);
     draw_button(cr, add->x, add->y, add->w, add->h, "添加启动项",
                 s->hover == WD_SK_BTN_L_ADD, true);
-
     if (s->status[0]) {
-        draw_status_line(cr, SETTINGS_CX, det->y + det->h + 20, SETTINGS_CW,
-                         s->status, s->status_ok);
+        draw_status_line(cr, x, det->y + det->h + 24, SETTINGS_CW, s->status,
+                         s->status_ok);
     } else {
         text_set_font(cr, 12.0, 0);
         cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-        draw_text_clip(cr, SETTINGS_CX, det->y + det->h + 20, SETTINGS_CW,
-                       12.0, "图标可留空：默认使用内置启动器图标，也可填写图片路径");
+        draw_text_clip(cr, x, det->y + det->h + 24, SETTINGS_CW, 12.0,
+                       "图标可留空：默认使用内置启动器图标，也可填写图片路径");
     }
 
     const WdSettingWidget *prev = &s->widgets[WD_SK_BTN_L_PREV];
     const WdSettingWidget *next = &s->widgets[WD_SK_BTN_L_NEXT];
-    draw_card(cr, SETTINGS_CARD_X, 304, SETTINGS_CARD_W, 184);
-    draw_section(cr, SETTINGS_CX, 324, "已有启动项");
+    draw_card(cr, SETTINGS_CARD_X, 322, SETTINGS_CARD_W, 210);
+    draw_section(cr, x, 342, "已有启动项");
     int total = layout_count_prefix(s->cfg, "launcher|");
     if (total > WD_SETTINGS_LAUNCHER_ROWS) {
         draw_button(cr, prev->x, prev->y, prev->w, prev->h, "上页",
@@ -1601,13 +1775,12 @@ static void paint_launcher_page(WdSettings *s, cairo_t *cr) {
         draw_button(cr, next->x, next->y, next->w, next->h, "下页",
                     s->hover == WD_SK_BTN_L_NEXT, false);
     }
-
     int start = s->launcher_page * WD_SETTINGS_LAUNCHER_ROWS;
     const WdSettingWidget *first_row = &s->widgets[WD_SK_L_ROW_BASE];
     if (total <= 0) {
         text_set_font(cr, 12.0, 0);
-        cairo_set_source_rgba(cr, 0.6, 0.62, 0.68, 1.0);
-        text_draw(cr, SETTINGS_CX, first_row->y + 18,
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, x, first_row->y + 20,
                   "还没有启动项：填写命令后点击“添加启动项”");
         return;
     }
@@ -1616,149 +1789,167 @@ static void paint_launcher_page(WdSettings *s, cairo_t *cr) {
         if (li < 0) break;
         const WdSettingWidget *row = &s->widgets[WD_SK_L_ROW_BASE + r];
         if (s->hover == WD_SK_L_ROW_BASE + r) {
-            rounded_rect(cr, row->x, row->y, row->w, row->h, 6);
-            cairo_set_source_rgba(cr, 1, 1, 1, 0.045);
+            rounded_rect(cr, row->x, row->y, row->w, row->h, 10);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
             cairo_fill(cr);
         }
         char name[160], cmd[300];
         const char *raw = s->cfg->layout[li] + 9;
-        split_launcher_display(raw, name, sizeof(name),
-                               cmd, sizeof(cmd));
+        split_launcher_display(raw, name, sizeof(name), cmd, sizeof(cmd));
         char line[520];
         snprintf(line, sizeof(line), "%s  —  %s",
                  name[0] ? name : "(自动检测)", cmd);
         text_set_font(cr, 13.0, 0);
-        cairo_set_source_rgba(cr, 0.9, 0.92, 0.96, 1.0);
-        draw_text_clip(cr, row->x + 8, row->y + 20, row->w - 16, 13.0, line);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        draw_text_clip(cr, row->x + 10, row->y + 21, row->w - 20, 13.0, line);
         const WdSettingWidget *del = &s->widgets[WD_SK_L_DEL_BASE + r];
         draw_button(cr, del->x, del->y, del->w, del->h, "删除",
                     s->hover == WD_SK_L_DEL_BASE + r, false);
     }
 }
 
-static void paint_config_page(WdSettings *s, cairo_t *cr) {
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 170);
-    draw_section(cr, SETTINGS_CX, 108, "配置操作");
-
-    static const int kinds[3] = { WD_SK_BTN_OPEN_CONFIG, WD_SK_BTN_IMPORT,
-                                  WD_SK_BTN_EXPORT };
-    static const char *labels[3] = { "打开配置文件位置", "导入配置",
-                                     "导出配置" };
-    for (int i = 0; i < 3; i++) {
-        const WdSettingWidget *wd = &s->widgets[kinds[i]];
-        draw_button(cr, wd->x, wd->y, wd->w, wd->h, labels[i],
-                    s->hover == kinds[i], i != 0);
-    }
-
-    draw_card(cr, SETTINGS_CARD_X, 268, SETTINGS_CARD_W, 110);
-    draw_section(cr, SETTINGS_CX, 288, "当前配置文件");
-    int py = 310;
-    text_set_font(cr, 12.0, 0);
-    cairo_set_source_rgba(cr, 0.86, 0.88, 0.95, 1.0);
-    const char *cp = s->config_path[0] ? s->config_path
-                                       : config_default_write_path();
-    draw_path_tail(cr, SETTINGS_CX, py, SETTINGS_CW, 12.0, cp);
-
-    draw_status_line(cr, SETTINGS_CX, py + 28, SETTINGS_CW, s->status,
-                     s->status_ok);
-}
-
 static void paint_about_page(WdSettings *s, cairo_t *cr) {
-    /* App identity card. */
-    draw_card(cr, SETTINGS_CARD_X, 88, SETTINGS_CARD_W, 116);
-    waydock_logo_draw(cr, SETTINGS_CX, 104, 56);
-
-    double text_x = SETTINGS_CX + 76;
+    int x = SETTINGS_CX, cw = SETTINGS_CW;
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W, 112);
+    waydock_logo_draw(cr, x, 104, 56);
+    double text_x = x + 76;
     text_set_font(cr, 23.0, 1);
     cairo_set_source_rgba(cr, M3_ON_SURFACE);
     text_draw(cr, text_x, 124, "Waydock");
     text_set_font(cr, 12.0, 0);
     cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
     text_draw(cr, text_x, 147, "轻量、可自定义的原生 Wayland Dock");
-
     char ver[64];
     snprintf(ver, sizeof(ver), "版本 %s", WAYDOCK_VERSION);
     text_set_font(cr, 11.5, 0);
     double vw = text_width(11.5, ver);
     rounded_rect(cr, text_x, 158, vw + 20, 22, 11);
-    cairo_set_source_rgba(cr, M3_PRIMARY_CONT);
+    set_accent(cr, 0.22);
     cairo_fill(cr);
-    cairo_set_source_rgba(cr, M3_ON_PRIMARY_CONT);
+    set_accent_txt(cr, 1.0);
     text_draw(cr, text_x + 10, 173, ver);
 
-    /* Project information card. */
-    draw_card(cr, SETTINGS_CARD_X, 214, SETTINGS_CARD_W, 196);
-    draw_section(cr, SETTINGS_CX, 234, "项目信息");
+    draw_card(cr, SETTINGS_CARD_X, 216, SETTINGS_CARD_W, 148);
+    draw_section(cr, x, 234, "项目信息");
     static const char *labels[3] = { "作者", "许可证", "GitHub" };
     static const char *values[3] = { "ETC-yekong", "MIT",
                                      WAYDOCK_GITHUB_URL };
     for (int i = 0; i < 3; i++) {
-        double y = 260 + i * 34;
+        double y = 252 + i * 28;
         text_set_font(cr, 13.0, 0);
         cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-        text_draw(cr, SETTINGS_CX, y, labels[i]);
+        text_draw(cr, x, y, labels[i]);
         if (i == 2)
-            cairo_set_source_rgba(cr, M3_PRIMARY);
+            set_accent_txt(cr, 1.0);
         else
             cairo_set_source_rgba(cr, M3_ON_SURFACE);
-        draw_text_clip(cr, SETTINGS_CX + 96, y, SETTINGS_CW - 96, 13.0,
-                       values[i]);
-        if (i < 2) {
-            cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
-            cairo_rectangle(cr, SETTINGS_CX + 8, y + 13, SETTINGS_CW - 16, 1);
-            cairo_fill(cr);
-        }
+        draw_text_clip(cr, x + 96, y, cw - 96, 13.0, values[i]);
     }
-
     const WdSettingWidget *gh = &s->widgets[WD_SK_BTN_ABOUT_GITHUB];
     draw_button(cr, gh->x, gh->y, gh->w, gh->h, "打开 GitHub 仓库",
                 s->hover == WD_SK_BTN_ABOUT_GITHUB, true);
     text_set_font(cr, 12.0, 0);
     cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-    draw_text_clip(cr, gh->x + gh->w + 14, gh->y + 21,
-                   SETTINGS_CARD_X + SETTINGS_CARD_W - gh->x - gh->w - 28,
-                   12.0, "在默认浏览器中打开");
+    draw_text_clip(cr, gh->x + gh->w + 14, gh->y + 20, cw - gh->w - 14, 12.0,
+                   "在默认浏览器中打开");
 
-    /* Update check card. */
-    draw_card(cr, SETTINGS_CARD_X, 420, SETTINGS_CARD_W, 78);
-    draw_section(cr, SETTINGS_CX, 440, "软件更新");
+    draw_card(cr, SETTINGS_CARD_X, 376, SETTINGS_CARD_W, 76);
+    draw_section(cr, x, 394, "软件更新");
     bool avail = update_available();
-    text_set_font(cr, 12.0, 0);
     if (avail)
         cairo_set_source_rgba(cr, M3_TERTIARY);
     else
         cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-    draw_text_clip(cr, SETTINGS_CX, 466, SETTINGS_CW - 156, 12.0,
-                   update_status());
+    text_set_font(cr, 12.0, 0);
+    draw_text_clip(cr, x, 420, cw - 156, 12.0, update_status());
     const WdSettingWidget *up = &s->widgets[WD_SK_BTN_ABOUT_UPDATE];
     draw_button(cr, up->x, up->y, up->w, up->h,
                 avail ? "下载新版本" : "检查更新",
-                s->hover == WD_SK_BTN_ABOUT_UPDATE, avail);
+                s->hover == WD_SK_BTN_ABOUT_UPDATE, true);
+
+    draw_card(cr, SETTINGS_CARD_X, 464, SETTINGS_CARD_W, 126);
+    draw_section(cr, x, 482, "配置文件");
+    static const int ckinds[3] = { WD_SK_BTN_OPEN_CONFIG, WD_SK_BTN_IMPORT,
+                                   WD_SK_BTN_EXPORT };
+    static const char *clabels[3] = { "打开配置位置", "导入配置", "导出配置" };
+    for (int i = 0; i < 3; i++) {
+        const WdSettingWidget *wd = &s->widgets[ckinds[i]];
+        draw_button(cr, wd->x, wd->y, wd->w, wd->h, clabels[i],
+                    s->hover == ckinds[i], i == 1);
+    }
+    text_set_font(cr, 12.0, 0);
+    cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+    draw_text_clip(cr, x, 546, cw, 12.0, "当前配置文件");
+    cairo_set_source_rgba(cr, M3_ON_SURFACE);
+    const char *cp = s->config_path[0] ? s->config_path
+                                       : config_default_write_path();
+    draw_path_tail(cr, x, 566, cw, 12.0, cp);
+    draw_status_line(cr, x, 586, cw, s->status, s->status_ok);
+}
+
+static void paint_search_results(WdSettings *s, cairo_t *cr) {
+    draw_card(cr, SETTINGS_CARD_X, 92, SETTINGS_CARD_W,
+              s->search_hit_count > 0 ? 24 + s->search_hit_count * 46 : 80);
+    if (s->search_hit_count == 0) {
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
+        text_draw(cr, SETTINGS_CX, 138, "没有找到匹配的设置项");
+        return;
+    }
+    static const char *page_names[7] = { "常规", "行为", "外观", "组件",
+                                         "图标", "启动器", "关于" };
+    for (int r = 0; r < s->search_hit_count; r++) {
+        double y = 108 + r * 46;
+        if (s->hover == WD_SK_SEARCH_RESULT_BASE + r) {
+            rounded_rect(cr, SETTINGS_CX, y, SETTINGS_CW, 42, 10);
+            cairo_set_source_rgba(cr, 1, 1, 1, 0.06);
+            cairo_fill(cr);
+        }
+        int tab = s->search_hits[r];
+        char line[160];
+        const char *label = "设置";
+        switch (tab) {
+        case 0: label = "停靠位置 / 尺寸与边距"; break;
+        case 1: label = "行为与动画"; break;
+        case 2: label = "背景效果 / 主题色 / 图标包"; break;
+        case 3: label = "小组件与分区"; break;
+        case 4: label = "自定义应用图标"; break;
+        case 5: label = "启动器"; break;
+        case 6: label = "关于 / 更新 / 配置"; break;
+        default: break;
+        }
+        snprintf(line, sizeof(line), "%s  →  %s", label,
+                 page_names[tab]);
+        text_set_font(cr, 13.0, 0);
+        cairo_set_source_rgba(cr, M3_ON_SURFACE);
+        draw_text_clip(cr, SETTINGS_CX + 14, y + 27, SETTINGS_CW - 28, 13.0,
+                       line);
+    }
 }
 
 static void paint_main(WdSettings *s, cairo_t *cr) {
-    static const char *titles[9] = { "位置", "尺寸", "行为", "美化", "组件",
-                                     "图标", "启动器", "配置", "关于" };
-    static const char *descs[9] = {
-        "选择 Dock 停靠的屏幕边缘、对齐方式与边距",
-        "调整 Dock 的厚度、图标大小和内边距",
-        "控制哪些应用显示，以及点击图标时的行为",
-        "选择背景效果、动画与图标包",
-        "添加内置小组件，并管理 Dock 上的分区",
+    static const char *titles[7] = { "常规", "行为", "外观", "组件",
+                                     "图标", "启动器", "关于" };
+    static const char *descs[7] = {
+        "停靠位置、对齐、尺寸、图标大小与边距",
+        "控制显示行为、点击行为与动画",
+        "背景效果、主题色与图标包",
+        "添加内置小组件并管理 Dock 分区",
         "为指定应用替换自定义图标",
-        "添加自定义的程序坞启动项",
-        "导入、导出或打开配置文件所在目录",
-        "软件信息、作者与项目链接",
+        "添加自定义启动项与命令",
+        "软件信息、更新检查与配置文件",
     };
     paint_tabs(s, cr);
 
-    /* Page header (Material 3 headline + supporting text). */
+    bool searching = s->search_buf[0] != '\0';
     text_set_font(cr, 22.0, 1);
     cairo_set_source_rgba(cr, M3_ON_SURFACE);
-    text_draw(cr, SETTINGS_CX, 46, titles[s->tab]);
+    text_draw(cr, SETTINGS_CX, 46, searching ? "搜索设置" : titles[s->tab]);
     text_set_font(cr, 12.0, 0);
     cairo_set_source_rgba(cr, M3_ON_SURFACE_VAR);
-    draw_text_clip(cr, SETTINGS_CX, 68, SETTINGS_CW, 12.0, descs[s->tab]);
+    draw_text_clip(cr, SETTINGS_CX, 68, SETTINGS_CW, 12.0,
+                   searching ? "输入关键词，点击结果跳转到对应设置页"
+                             : descs[s->tab]);
     cairo_set_source_rgba(cr, M3_OUTLINE_VAR);
     cairo_rectangle(cr, SETTINGS_CX, 80.5, SETTINGS_CW, 1);
     cairo_fill(cr);
@@ -1770,21 +1961,19 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
     draw_button(cr, close->x, close->y, close->w, close->h, "关闭",
                 s->hover == WD_SK_BTN_CLOSE, false);
 
-    /* Global confirmation shown after pressing "Apply" (any tab). */
     const char *fmsg = NULL;
     bool fgreen = false;
     if (s->apply_msg[0]) {
         fmsg = s->apply_msg;
         fgreen = true;
     } else if (s->dirty) {
-        /* Edits are being previewed live on the dock but not saved yet. */
         fmsg = "预览中（未应用）";
     }
     if (fmsg) {
         if (fgreen)
             cairo_set_source_rgba(cr, M3_TERTIARY);
         else
-            cairo_set_source_rgba(cr, M3_PRIMARY);
+            set_accent_txt(cr, 1.0);
         cairo_new_sub_path(cr);
         cairo_arc(cr, SETTINGS_CX + 4, SETTINGS_FOOTER_Y + 17, 3.2, 0, 2 * M_PI);
         cairo_fill(cr);
@@ -1793,16 +1982,19 @@ static void paint_main(WdSettings *s, cairo_t *cr) {
                        apply->x - SETTINGS_CX - 24, 13.0, fmsg);
     }
 
+    if (searching) {
+        paint_search_results(s, cr);
+        return;
+    }
+
     switch (s->tab) {
-    case TAB_POS:      paint_pos_page(s, cr); break;
-    case TAB_SIZE:     paint_size_page(s, cr); break;
-    case TAB_BEHAVIOR: paint_behavior_page(s, cr); break;
-    case TAB_BEAUTY:   paint_beauty_page(s, cr); break;
-    case TAB_WIDGETS:  paint_widgets_page(s, cr); break;
-    case TAB_ICONS:    paint_icons_page(s, cr); break;
-    case TAB_LAUNCHER: paint_launcher_page(s, cr); break;
-    case TAB_CONFIG:   paint_config_page(s, cr); break;
-    case TAB_ABOUT:    paint_about_page(s, cr); break;
+    case TAB_GENERAL:    paint_general_page(s, cr); break;
+    case TAB_BEHAVIOR:   paint_behavior_page(s, cr); break;
+    case TAB_APPEARANCE: paint_appearance_page(s, cr); break;
+    case TAB_WIDGETS:    paint_widgets_page(s, cr); break;
+    case TAB_ICONS:      paint_icons_page(s, cr); break;
+    case TAB_LAUNCHER:   paint_launcher_page(s, cr); break;
+    case TAB_ABOUT:      paint_about_page(s, cr); break;
     default: break;
     }
 }
@@ -1854,7 +2046,7 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
         bool hov = (s->hover == WD_SK_BROWSE_ROW_BASE + r);
         if (sel) {
             rounded_rect(cr, row->x, row->y, row->w, row->h, row->h / 2.0);
-            cairo_set_source_rgba(cr, M3_SECONDARY_CONT);
+            set_accent(cr, 0.22);
             cairo_fill(cr);
         } else if (hov) {
             rounded_rect(cr, row->x, row->y, row->w, row->h, row->h / 2.0);
@@ -1864,7 +2056,7 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
         const WdSettingsBrowseEntry *e = &s->browse_entries[idx];
         text_set_font(cr, 13.0, e->is_dir ? 1 : 0);
         if (e->is_dir)
-            cairo_set_source_rgba(cr, M3_PRIMARY);
+            set_accent_txt(cr, 1.0);
         else
             cairo_set_source_rgba(cr, M3_ON_SURFACE);
         char label[WD_SETTINGS_NAME_MAX + 4];
@@ -1924,6 +2116,7 @@ static void paint_browser(WdSettings *s, cairo_t *cr) {
 }
 
 static void settings_paint(WdSettings *s, cairo_t *cr, int w, int h) {
+    ui_accent_init(s->cfg ? s->cfg->accent_color : 0x3584E4FFu);
     /* transparent background */
     cairo_save(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
@@ -2091,7 +2284,14 @@ void settings_open(WdSettings *s, WdOutput *output) {
     s->edit_buf[0] = '\0';
     s->last_press_time_ms = 0;
     s->last_press_widget = -1;
-    s->tab = TAB_POS;
+    s->tab = TAB_GENERAL;
+    s->search_active = false;
+    s->search_buf[0] = '\0';
+    s->search_cursor = 0;
+    s->search_hit_count = 0;
+    s->accent_editing = false;
+    s->accent_buf[0] = '\0';
+    s->accent_cursor = 0;
     s->browse_mode = WD_BROWSE_NONE;
     s->browse_count = 0;
     s->browse_selected = -1;
@@ -2135,6 +2335,13 @@ void settings_close(WdSettings *s) {
     s->icon_edit_field = 0;
     s->i_cursor = 0;
     s->widget_page = 0;
+    s->search_active = false;
+    s->search_buf[0] = '\0';
+    s->search_cursor = 0;
+    s->search_hit_count = 0;
+    s->accent_editing = false;
+    s->accent_buf[0] = '\0';
+    s->accent_cursor = 0;
     settings_teardown_surface(s);
     /* Notify the owner while the draft is still valid so it can drop any
      * live preview and restore the applied config. */
@@ -2260,6 +2467,26 @@ static void handle_browse_ok(WdSettings *s) {
     }
 }
 
+static void settings_apply_accent_text(WdSettings *s) {
+    if (!s->accent_buf[0]) return;
+    const char *p = s->accent_buf;
+    if (*p == '#') p++;
+    if (strlen(p) != 6) {
+        set_status(s, false, "颜色格式需为 #RRGGBB");
+        return;
+    }
+    char *end = NULL;
+    unsigned long v = strtoul(p, &end, 16);
+    if (!end || *end) {
+        set_status(s, false, "颜色格式需为 #RRGGBB");
+        return;
+    }
+    s->cfg->accent_color = ((uint32_t)v << 8) | 0xFF;
+    mark_edited(s);
+    set_status(s, true, "已更新主题色");
+    if (s->on_change) s->on_change(s->on_change_userdata, false);
+}
+
 bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
                            uint32_t state) {
     if (!s->visible) return false;
@@ -2268,6 +2495,44 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
     }
     settings_layout(s);
     int wd = settings_widget_at(s, x, y);
+
+    /* Search box + results overlay. */
+    if (s->search_buf[0] || wd == WD_SK_SEARCH) {
+        if (state != WL_POINTER_BUTTON_STATE_PRESSED) return true;
+        if (wd == WD_SK_SEARCH) {
+            s->search_active = true;
+            s->search_cursor = (int)strlen(s->search_buf);
+            s->export_editing = false;
+            s->launcher_edit_field = 0;
+            s->icon_edit_field = 0;
+            s->accent_editing = false;
+            s->edit_kind = WD_SK_COUNT;
+            settings_render(s);
+            return true;
+        }
+        if (s->search_buf[0] && wd >= WD_SK_SEARCH_RESULT_BASE &&
+            wd < WD_SK_SEARCH_RESULT_END) {
+            int idx = wd - WD_SK_SEARCH_RESULT_BASE;
+            if (idx < s->search_hit_count) {
+                s->tab = s->search_hits[idx];
+                s->status[0] = '\0';
+            }
+            s->search_buf[0] = '\0';
+            s->search_active = false;
+            s->search_cursor = 0;
+            s->hover = -1;
+            settings_render(s);
+            return true;
+        }
+        if (s->search_buf[0]) {
+            s->search_buf[0] = '\0';
+            s->search_active = false;
+            s->search_cursor = 0;
+            s->hover = -1;
+            settings_render(s);
+            return true;
+        }
+    }
 
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (wd == WD_SK_COUNT) {
@@ -2279,6 +2544,7 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             s->export_editing = false;
             s->launcher_edit_field = 0;
             s->icon_edit_field = 0;
+            s->accent_editing = false;
             s->edit_kind = WD_SK_COUNT;
             s->drag = -1;
             return true;
@@ -2292,22 +2558,43 @@ bool settings_handle_click(WdSettings *s, int x, int y, uint32_t button,
             s->launcher_edit_field = 0;
         if (kind != WD_SK_I_APP && kind != WD_SK_I_ICON)
             s->icon_edit_field = 0;
+        if (s->accent_editing && kind != WD_SK_BTN_ACCENT_FIELD) {
+            s->accent_editing = false;
+            settings_apply_accent_text(s);
+        }
         if (!is_slider_kind(wd)) s->edit_kind = WD_SK_COUNT;
         /* Changing a value invalidates the "applied" confirmation. */
         if (kind >= WD_SK_POS_BOTTOM && kind <= WD_SK_TOGGLE_CLICK)
             mark_edited(s);
 
+        if (kind >= WD_SK_BTN_ACCENT_BASE &&
+            kind < WD_SK_BTN_ACCENT_BASE + WD_SETTINGS_ACCENT_COUNT) {
+            s->cfg->accent_color =
+                accent_presets[kind - WD_SK_BTN_ACCENT_BASE];
+            mark_edited(s);
+            if (s->on_change) s->on_change(s->on_change_userdata, false);
+            settings_render(s);
+            return true;
+        }
+
         switch (kind) {
-        case WD_SK_TAB_POS: case WD_SK_TAB_SIZE:
-        case WD_SK_TAB_BEHAVIOR: case WD_SK_TAB_BEAUTY:
-        case WD_SK_TAB_WIDGETS: case WD_SK_TAB_ICONS:
-        case WD_SK_TAB_LAUNCHER: case WD_SK_TAB_CONFIG:
+        case WD_SK_TAB_GENERAL: case WD_SK_TAB_BEHAVIOR:
+        case WD_SK_TAB_APPEARANCE: case WD_SK_TAB_WIDGETS:
+        case WD_SK_TAB_ICONS: case WD_SK_TAB_LAUNCHER:
         case WD_SK_TAB_ABOUT:
-            s->tab = wd - WD_SK_TAB_POS;
+            s->tab = wd - WD_SK_TAB_GENERAL;
             s->status[0] = '\0';
             s->hover = wd;
             settings_render(s);
             break;
+        case WD_SK_BTN_ACCENT_FIELD: {
+            s->accent_editing = true;
+            snprintf(s->accent_buf, sizeof(s->accent_buf), "#%06X",
+                     s->cfg->accent_color >> 8);
+            s->accent_cursor = (int)strlen(s->accent_buf);
+            settings_render(s);
+            break;
+        }
         case WD_SK_POS_BOTTOM: case WD_SK_POS_TOP:
         case WD_SK_POS_LEFT:   case WD_SK_POS_RIGHT:
             s->cfg->position = (WdPosition)(wd - WD_SK_POS_BOTTOM);
@@ -2767,6 +3054,11 @@ static void edit_commit(WdSettings *s) {
 
 /* Return the buffer of the field currently being text-edited, or NULL. */
 static char *text_edit_buffer(WdSettings *s, size_t *cap, int **cursor) {
+    if (s->accent_editing) {
+        *cap = sizeof(s->accent_buf);
+        *cursor = &s->accent_cursor;
+        return s->accent_buf;
+    }
     if (s->export_editing) {
         *cap = sizeof(s->export_name);
         *cursor = &s->export_cursor;
@@ -2861,6 +3153,64 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
     xkb_keysym_t sym = xkb_state_key_get_one_sym(st, kc);
     if (sym == XKB_KEY_NoSymbol) return;
 
+    /* 0. Search box input. */
+    if (s->search_active) {
+        switch (sym) {
+        case XKB_KEY_Return:
+        case XKB_KEY_KP_Enter:
+            if (s->search_hit_count > 0) {
+                s->tab = s->search_hits[0];
+                s->status[0] = '\0';
+                s->search_buf[0] = '\0';
+                s->search_active = false;
+                s->search_cursor = 0;
+                s->hover = -1;
+                settings_render(s);
+            }
+            return;
+        case XKB_KEY_Escape:
+            s->search_buf[0] = '\0';
+            s->search_active = false;
+            s->search_cursor = 0;
+            s->hover = -1;
+            settings_render(s);
+            return;
+        case XKB_KEY_BackSpace:
+            text_backspace(s->search_buf, &s->search_cursor);
+            settings_render(s);
+            return;
+        case XKB_KEY_Delete:
+            text_delete(s->search_buf, &s->search_cursor);
+            settings_render(s);
+            return;
+        case XKB_KEY_Left:
+            text_cursor_left(s->search_buf, &s->search_cursor);
+            settings_render(s);
+            return;
+        case XKB_KEY_Right:
+            text_cursor_right(s->search_buf, &s->search_cursor);
+            settings_render(s);
+            return;
+        case XKB_KEY_Home:
+            s->search_cursor = 0;
+            settings_render(s);
+            return;
+        case XKB_KEY_End:
+            s->search_cursor = (int)strlen(s->search_buf);
+            settings_render(s);
+            return;
+        default: break;
+        }
+        char utf8[8];
+        int nb = xkb_keysym_to_utf8(sym, utf8, sizeof(utf8));
+        int nbytes = nb > 0 ? nb - 1 : 0;
+        if (nbytes > 0 && (unsigned char)utf8[0] >= 0x20 &&
+            text_insert(s->search_buf, sizeof(s->search_buf),
+                        &s->search_cursor, utf8, (size_t)nbytes))
+            settings_render(s);
+        return;
+    }
+
     /* 1. Text field editing (export filename or launcher form fields). */
     size_t tcap = 0;
     int *tcur = NULL;
@@ -2869,7 +3219,10 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
         switch (sym) {
         case XKB_KEY_Return:
         case XKB_KEY_KP_Enter:
-            if (s->export_editing)
+            if (s->accent_editing) {
+                settings_apply_accent_text(s);
+                s->accent_editing = false;
+            } else if (s->export_editing)
                 s->export_editing = false;
             else if (s->launcher_edit_field)
                 s->launcher_edit_field = 0;
@@ -2878,7 +3231,9 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
             settings_render(s);
             return;
         case XKB_KEY_Escape:
-            if (s->export_editing)
+            if (s->accent_editing)
+                s->accent_editing = false;
+            else if (s->export_editing)
                 s->export_editing = false;
             else if (s->launcher_edit_field)
                 s->launcher_edit_field = 0;
@@ -2919,8 +3274,15 @@ void settings_handle_key(WdSettings *s, uint32_t keycode, bool pressed,
          * NUL terminator, so the real payload is nb - 1 bytes. */
         int nbytes = nb > 0 ? nb - 1 : 0;
         char bad = s->export_editing ? '/' : '|';
-        if (nbytes == 1 && utf8[0] >= 0x20 && utf8[0] < 0x7f &&
-            utf8[0] != bad) {
+        bool allowed = (nbytes == 1 && utf8[0] >= 0x20 && utf8[0] < 0x7f &&
+                        utf8[0] != bad);
+        if (s->accent_editing) {
+            char c = (char)utf8[0];
+            allowed = nbytes == 1 &&
+                      ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                       (c >= 'A' && c <= 'F') || c == '#');
+        }
+        if (allowed) {
             if (text_insert(tbuf, tcap, tcur, utf8, (size_t)nbytes))
                 settings_render(s);
         }

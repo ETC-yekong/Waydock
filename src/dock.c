@@ -1222,6 +1222,19 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
     cairo_restore(cr);
 }
 
+void dock_paint_widget_preview(cairo_t *cr, int kind, double x, double y,
+                               double w, double h) {
+    WdDockItem tmp;
+    memset(&tmp, 0, sizeof(tmp));
+    tmp.source = WD_ITEM_WIDGET;
+    tmp.widget_kind = kind;
+    tmp.x = (int)x;
+    tmp.y = (int)y;
+    tmp.w = (int)w;
+    tmp.h = (int)h;
+    dock_paint_widget(cr, &tmp);
+}
+
 static const char *widget_kind_label(int kind) {
     switch (kind) {
     case WD_WIDGET_CLOCK:   return "时钟";
@@ -1367,18 +1380,6 @@ static void dock_paint_pill(cairo_t *cr, double cx, double cy,
     text_draw(cr, px + 9.0, py + ph / 2.0 + 4.5, text);
 }
 
-static bool dock_drag_outside(const Dock *dock, int x, int y) {
-    if (!dock || !dock->item_dragging) return false;
-    int icon = dock->cfg->icon_size;
-    int m = icon / 2 + 4;
-    switch (dock->cfg->position) {
-    case WD_POS_BOTTOM: return y < -m;
-    case WD_POS_TOP:    return y > dock->height + m;
-    case WD_POS_LEFT:   return x > dock->width + m;
-    case WD_POS_RIGHT:  return x < -m;
-    }
-    return false;
-}
 
 static void dock_paint_placeholder(cairo_t *cr, const WdDockItem *it) {
     dock_icon_round_rect(cr, it->x - 2, it->y - 2, it->w + 4, it->h + 4, 12);
@@ -1513,7 +1514,23 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
             tmp.y = dock->drag_y - dock->drag_grab_dy;
             tmp.x = tmp.x + (cfg->position == WD_POS_LEFT ? lift : -lift);
         }
-        bool out = dock_drag_outside(dock, dock->drag_x, dock->drag_y);
+        /* Keep the floating icon inside the dock surface while dragging
+         * past an edge (no visual disappearance / removal). */
+        if (horiz) {
+            double minx = dock->strip_x + 2.0;
+            double maxx = dock->strip_x + dock->strip_w - tmp.w - 2.0;
+            if (tmp.x < minx) tmp.x = (int)minx;
+            if (tmp.x > maxx) tmp.x = (int)maxx;
+            if (tmp.y < 0) tmp.y = 0;
+            if (tmp.y + tmp.h > dock->height) tmp.y = dock->height - tmp.h;
+        } else {
+            double miny = dock->strip_y + 2.0;
+            double maxy = dock->strip_y + dock->strip_h - tmp.h - 2.0;
+            if (tmp.y < miny) tmp.y = (int)miny;
+            if (tmp.y > maxy) tmp.y = (int)maxy;
+            if (tmp.x < 0) tmp.x = 0;
+            if (tmp.x + tmp.w > dock->width) tmp.x = dock->width - tmp.w;
+        }
         double ocx = tmp.x + tmp.w / 2.0, ocy = tmp.y + tmp.h / 2.0;
 
         cairo_save(cr);
@@ -1526,33 +1543,11 @@ static void dock_paint(Dock *dock, cairo_t *cr) {
         cairo_restore(cr);
 
         cairo_save(cr);
-        if (out) cairo_push_group(cr);
         cairo_translate(cr, ocx, ocy);
         cairo_scale(cr, 1.08, 1.08);
         cairo_translate(cr, -ocx, -ocy);
         dock_paint_item_glyph(dock, cr, &tmp, scale);
-        if (out) {
-            cairo_pop_group_to_source(cr);
-            cairo_paint_with_alpha(cr, 0.5);
-        }
         cairo_restore(cr);
-
-        if (out) {
-            cairo_save(cr);
-            cairo_new_sub_path(cr);
-            cairo_arc(cr, ocx, ocy, 12.0, 0, 2 * M_PI);
-            cairo_set_source_rgba(cr, 1.0, 0.27, 0.23, 0.95);
-            cairo_fill(cr);
-            cairo_set_source_rgba(cr, 1, 1, 1, 1);
-            cairo_set_line_width(cr, 2.2);
-            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
-            cairo_move_to(cr, ocx - 4.5, ocy - 4.5);
-            cairo_line_to(cr, ocx + 4.5, ocy + 4.5);
-            cairo_move_to(cr, ocx + 4.5, ocy - 4.5);
-            cairo_line_to(cr, ocx - 4.5, ocy + 4.5);
-            cairo_stroke(cr);
-            cairo_restore(cr);
-        }
     }
 
     /* Tooltip for the hovered item (horizontal docks with animation
@@ -2063,24 +2058,13 @@ void dock_handle_release(Dock *dock, int x, int y) {
     int idx = dock->press_index;
     dock->press_index = -1;
     if (dock->item_dragging) {
-        int di = dock->drag_index;
-        bool out = dock_drag_outside(dock, x, y);
+        (void)x;
+        (void)y;
         dock->item_dragging = false;
         dock->drag_index = -1;
         dock->dirty = true;
-        if (out) {
-            if (di >= 0 && di < dock->item_count &&
-                dock->items[di].layout_index >= 0) {
-                /* macOS-style: drag an item far out of the dock to remove
-                 * it. Dynamic running apps have no layout entry; dropping
-                 * them outside just cancels the drag. */
-                config_layout_remove_at(dock->cfg,
-                                        dock->items[di].layout_index);
-                dock->layout_dirty = true;
-            }
-            dock->drag_moved = false;
-            return;
-        }
+        /* Dragging past the dock edge must not remove the item. Only commit
+         * an actual reorder; otherwise the icon snaps back to its slot. */
         if (dock->drag_moved) dock_commit_layout(dock);
         dock->drag_moved = false;
         return;
@@ -2185,10 +2169,18 @@ bool dock_tick(Dock *dock) {
     for (int i = 0; i < dock->item_count; i++) {
         WdDockItem *it = &dock->items[i];
 
-        /* Hover magnification is intentionally disabled: Material Design
-         * docks use a state-layer highlight instead of scaling icons. Keep
-         * anim_scale settling to 1.0 for compatibility with old state. */
+        /* Hover magnification: hovered icon grows, neighbours slightly. */
         double target = 1.0;
+        if (!dock->edit_mode && dock->cfg->animations &&
+            it->source != WD_ITEM_DIVIDER &&
+            dock->has_pointer && dock->hover_index >= 0) {
+            int d = i - dock->hover_index;
+            if (d < 0) d = -d;
+            if (d == 0)
+                target = 1.22;
+            else if (d == 1)
+                target = 1.08;
+        }
         double cur = it->anim_scale > 0.001 ? it->anim_scale : 1.0;
         double diff = target - cur;
         if (fabs(diff) > 0.002) {

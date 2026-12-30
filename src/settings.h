@@ -29,18 +29,18 @@ struct xdg_toplevel;
 #define WD_SETTINGS_LAUNCHER_ROWS 4
 #define WD_SETTINGS_ICON_ROWS 5
 #define WD_SETTINGS_WIDGET_ROWS 4
+#define WD_SETTINGS_SEARCH_MAX 6
+#define WD_SETTINGS_ACCENT_COUNT 8
 
 /* Widget kinds -- one per control in the dialog. */
 typedef enum {
-    /* sidebar tabs */
-    WD_SK_TAB_POS = 0,
-    WD_SK_TAB_SIZE,
+    /* sidebar tabs (simplified 7-page structure) */
+    WD_SK_TAB_GENERAL = 0,
     WD_SK_TAB_BEHAVIOR,
-    WD_SK_TAB_BEAUTY,
+    WD_SK_TAB_APPEARANCE,
     WD_SK_TAB_WIDGETS,
     WD_SK_TAB_ICONS,
     WD_SK_TAB_LAUNCHER,
-    WD_SK_TAB_CONFIG,
     WD_SK_TAB_ABOUT,
     /* position page */
     WD_SK_POS_BOTTOM,
@@ -67,6 +67,9 @@ typedef enum {
     WD_SK_TOGGLE_ANIM,
     WD_SK_BTN_ICON_PACK,
     WD_SK_BTN_ICON_PACK_CLEAR,
+    /* appearance page: accent color presets + custom hex field */
+    WD_SK_BTN_ACCENT_BASE,
+    WD_SK_BTN_ACCENT_FIELD = WD_SK_BTN_ACCENT_BASE + WD_SETTINGS_ACCENT_COUNT,
     /* widgets page (dock components + section dividers) */
     WD_SK_BTN_W_CLOCK,
     WD_SK_BTN_W_DATE,
@@ -109,8 +112,12 @@ typedef enum {
     /* about page */
     WD_SK_BTN_ABOUT_GITHUB,
     WD_SK_BTN_ABOUT_UPDATE,
+    /* search box + result rows */
+    WD_SK_SEARCH,
+    WD_SK_SEARCH_RESULT_BASE,
+    WD_SK_SEARCH_RESULT_END = WD_SK_SEARCH_RESULT_BASE + WD_SETTINGS_SEARCH_MAX,
     /* footer buttons */
-    WD_SK_BTN_APPLY,
+    WD_SK_BTN_APPLY = WD_SK_SEARCH_RESULT_END,
     WD_SK_BTN_CLOSE,
     /* file browser (import / export / icon pack / icon file) */
     WD_SK_BTN_BROWSE_UP,
@@ -231,6 +238,18 @@ typedef struct WdSettings {
     int i_cursor;
     int icon_page;
     int widget_page;
+
+    /* Settings search box state and matched tab indices. */
+    bool search_active;
+    char search_buf[64];
+    int search_cursor;
+    int search_hits[WD_SETTINGS_SEARCH_MAX];
+    int search_hit_count;
+
+    /* Custom accent color hex field state. */
+    bool accent_editing;
+    char accent_buf[16];
+    int accent_cursor;
 
     /* Called after every edit (apply=false) and after Apply (apply=true). */
     void (*on_change)(void *userdata, bool apply);

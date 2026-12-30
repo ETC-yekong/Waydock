@@ -167,4 +167,8 @@ void dock_animate_launch(Dock *dock, WdDockItem *it);
 /* Toggle the macOS-style dock edit mode (jiggle + remove badges). */
 void dock_toggle_edit_mode(Dock *dock);
 
+/* Draw a live preview of a built-in widget kind (used by settings). */
+void dock_paint_widget_preview(cairo_t *cr, int kind, double x, double y,
+                               double w, double h);
+
 #endif

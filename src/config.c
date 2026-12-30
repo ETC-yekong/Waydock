@@ -21,6 +21,7 @@ void config_set_defaults(WaydockConfig *cfg) {
     cfg->corner_radius = 12;
 
     cfg->bg_color = 0x1e1e2eCC;    /* dark, semi-transparent */
+    cfg->accent_color = 0x3584E4FF; /* default blue accent */
 
     cfg->show_pinned = false;   /* default: only running apps */
     cfg->show_running = true;
@@ -170,6 +171,7 @@ static int apply_kv(WaydockConfig *cfg, const char *section, const char *key,
     }
     if (!strcmp(section, "style")) {
         if (!strcmp(key, "background-color")) return parse_color(value, &cfg->bg_color);
+        else if (!strcmp(key, "accent-color")) return parse_color(value, &cfg->accent_color);
         /* Border rendering was removed in 0.0.6; keep accepting the old keys
          * so existing configuration files keep loading. */
         else if (!strcmp(key, "border-color") ||
@@ -761,6 +763,7 @@ int config_save(const WaydockConfig *cfg, const char *path) {
 
     fprintf(f, "[style]\n");
     fprintf(f, "background-color = %08x\n", cfg->bg_color);
+    fprintf(f, "accent-color = %08x\n", cfg->accent_color);
     fprintf(f, "effect = %s\n", effect_str(cfg->effect));
     fprintf(f, "\n");
 

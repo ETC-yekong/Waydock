@@ -79,6 +79,7 @@ typedef struct WdMenu {
     int pointer_x, pointer_y; /* last surface-local pointer position */
 
     char *app_id;           /* app whose windows are listed */
+    cairo_surface_t *app_icon; /* preview icon for the window selector */
     WdToplevel *windows[WD_MENU_MAX_ITEMS];
     int window_count;
 
