@@ -577,12 +577,20 @@ void dock_layout(Dock *dock) {
     int spacing = cfg->icon_spacing;
     int pad = cfg->padding;
 
-    /* Item sizes: dividers are narrow separators; everything else is square. */
+    /* Item sizes: dividers are narrow; most widgets are square, while the
+     * merged text widgets get a longer edge so their content is readable. */
     for (int i = 0; i < n; i++) {
         WdDockItem *it = &dock->items[i];
         if (it->source == WD_ITEM_DIVIDER) {
             it->w = horiz ? DOCK_DIVIDER_W : icon;
             it->h = horiz ? icon : DOCK_DIVIDER_W;
+        } else if (it->source == WD_ITEM_WIDGET &&
+                   (it->widget_kind == WD_WIDGET_DATETIME ||
+                    it->widget_kind == WD_WIDGET_SYSMON)) {
+            int long_side =
+                icon * (it->widget_kind == WD_WIDGET_SYSMON ? 3 : 2);
+            it->w = horiz ? long_side : icon;
+            it->h = horiz ? icon : long_side;
         } else {
             it->w = icon;
             it->h = icon;
@@ -1341,14 +1349,132 @@ static void dock_paint_datetime_icon(cairo_t *cr, double x, double y,
     strftime(bottom, sizeof(bottom), "%H:%M", &tmv);
 
     double cx = x + w / 2.0;
+    double base = w < h ? w : h;
+    double top_sz = w > h ? base * 0.22 : base * 0.18;
+    double bottom_sz = base * 0.34;
     cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 0.95);
-    text_set_font(cr, 8.5, 0);
-    double tw = text_width(8.5, top);
+    text_set_font(cr, top_sz, 0);
+    double tw = text_width(top_sz, top);
     text_draw(cr, cx - tw / 2.0, y + h * 0.36, top);
     cairo_set_source_rgba(cr, 0.890, 0.890, 0.890, 1.0);
-    text_set_font(cr, 12.5, 1);
-    tw = text_width(12.5, bottom);
+    text_set_font(cr, bottom_sz, 1);
+    tw = text_width(bottom_sz, bottom);
     text_draw(cr, cx - tw / 2.0, y + h * 0.76, bottom);
+}
+
+/* Fill the compact label/value pair for a system metric. Used by both the
+ * legacy single-metric tiles and the merged 3x2 system monitor tile. */
+static void dock_widget_metric_text(int kind, char *top, size_t tn,
+                                    char *bottom, size_t bn) {
+    int value = -1;
+    bool percent = false;
+    if (tn) top[0] = '\0';
+    if (bn) bottom[0] = '\0';
+    switch (kind) {
+    case WD_WIDGET_CPU:
+        value = widget_cpu_percent();
+        snprintf(top, tn, "%s", "CPU");
+        percent = true;
+        break;
+    case WD_WIDGET_MEM:
+        value = widget_mem_percent();
+        snprintf(top, tn, "%s", "MEM");
+        percent = true;
+        break;
+    case WD_WIDGET_DISK:
+        value = widget_disk_percent();
+        snprintf(top, tn, "%s", "DISK");
+        percent = true;
+        break;
+    case WD_WIDGET_NET: {
+        unsigned long long rate = widget_net_rate();
+        snprintf(top, tn, "%s", "NET");
+        if (rate >= 1048576ULL)
+            snprintf(bottom, bn, "%.1fM", (double)rate / 1048576.0);
+        else if (rate >= 1024ULL)
+            snprintf(bottom, bn, "%lluK", rate / 1024ULL);
+        else
+            snprintf(bottom, bn, "%lluB", rate);
+        break;
+    }
+    case WD_WIDGET_UPTIME: {
+        long long up = widget_uptime_seconds();
+        snprintf(top, tn, "%s", "UP");
+        if (up < 0)
+            snprintf(bottom, bn, "%s", "--");
+        else if (up >= 86400)
+            snprintf(bottom, bn, "%lldd%lldh", up / 86400,
+                     (up % 86400) / 3600);
+        else if (up >= 3600)
+            snprintf(bottom, bn, "%lldh%lldm", up / 3600,
+                     (up % 3600) / 60);
+        else
+            snprintf(bottom, bn, "%lldm", up / 60);
+        break;
+    }
+    case WD_WIDGET_BATTERY:
+        value = widget_battery_percent();
+        snprintf(top, tn, "%s", "BAT");
+        percent = true;
+        break;
+    default:
+        break;
+    }
+    if (percent) {
+        if (value >= 0)
+            snprintf(bottom, bn, "%d%%", value);
+        else
+            snprintf(bottom, bn, "%s", "--");
+    }
+}
+
+static void dock_paint_sysmon_icon(cairo_t *cr, double x, double y, double w,
+                                   double h) {
+    static const int kinds[6] = { WD_WIDGET_CPU,     WD_WIDGET_MEM,
+                                  WD_WIDGET_DISK,    WD_WIDGET_NET,
+                                  WD_WIDGET_UPTIME,  WD_WIDGET_BATTERY };
+    dock_paint_widget_tile(cr, x, y, w, h);
+    bool wide = w >= h;
+    int cols = wide ? 3 : 1;
+    int rows = wide ? 2 : 6;
+    double pad_x = 4, pad_y = 3;
+    double inner_w = w - pad_x * 2, inner_h = h - pad_y * 2;
+    double cell_w = inner_w / cols, cell_h = inner_h / rows;
+    double base = w < h ? w : h;
+    double label_sz = base * 0.16;
+    double value_sz = base * 0.22;
+    if (label_sz < 5.5) label_sz = 5.5;
+    if (value_sz < 7.5) value_sz = 7.5;
+
+    /* Thin separators keep the mini grid readable. */
+    cairo_set_source_rgba(cr, 1, 1, 1, 0.075);
+    for (int c = 1; c < cols; c++) {
+        double lx = x + pad_x + c * cell_w;
+        cairo_rectangle(cr, lx, y + pad_y + 2, 1, inner_h - 4);
+        cairo_fill(cr);
+    }
+    for (int r = 1; r < rows; r++) {
+        double ly = y + pad_y + r * cell_h;
+        cairo_rectangle(cr, x + pad_x + 2, ly, inner_w - 4, 1);
+        cairo_fill(cr);
+    }
+
+    for (int i = 0; i < 6; i++) {
+        int col = i % cols, row = i / cols;
+        double ccx = x + pad_x + col * cell_w + cell_w / 2.0;
+        double top_y = y + pad_y + row * cell_h;
+        char top[32], bottom[32];
+        dock_widget_metric_text(kinds[i], top, sizeof(top), bottom,
+                                sizeof(bottom));
+        cairo_set_source_rgba(cr, 0.740, 0.752, 0.752, 0.95);
+        text_set_font(cr, label_sz, 0);
+        double tw = text_width(label_sz, top);
+        text_draw(cr, ccx - tw / 2.0, top_y + cell_h * 0.34, top);
+        cairo_set_source_rgba(cr, 0.900, 0.900, 0.900, 1.0);
+        text_set_font(cr, value_sz, 1);
+        tw = text_width(value_sz, bottom);
+        text_draw(cr, ccx - tw / 2.0, top_y + cell_h * 0.90, bottom);
+    }
 }
 
 static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
@@ -1370,25 +1496,12 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
         return;
     }
     if (it->widget_kind == WD_WIDGET_SYSMON) {
-        int kinds[6];
-        int n = 0;
-        kinds[n++] = WD_WIDGET_CPU;
-        kinds[n++] = WD_WIDGET_MEM;
-        kinds[n++] = WD_WIDGET_DISK;
-        kinds[n++] = WD_WIDGET_NET;
-        kinds[n++] = WD_WIDGET_UPTIME;
-        if (widget_battery_percent() >= 0) kinds[n++] = WD_WIDGET_BATTERY;
-        int phase = (int)((dock_now_ms() / 3000ULL) % (uint64_t)n);
-        WdDockItem tmp = *it;
-        tmp.widget_kind = kinds[phase];
-        dock_paint_widget(cr, &tmp);
+        dock_paint_sysmon_icon(cr, x, y, w, h);
         return;
     }
     dock_paint_widget_tile(cr, x, y, w, h);
 
     char top[64] = "", bottom[64] = "";
-    int value = -1;
-    bool percent = false;
     switch (it->widget_kind) {
     case WD_WIDGET_CLOCK: {
         time_t now = time(NULL);
@@ -1409,60 +1522,16 @@ static void dock_paint_widget(cairo_t *cr, const WdDockItem *it) {
         break;
     }
     case WD_WIDGET_CPU:
-        value = widget_cpu_percent();
-        snprintf(top, sizeof(top), "%s", "CPU");
-        percent = true;
-        break;
     case WD_WIDGET_MEM:
-        value = widget_mem_percent();
-        snprintf(top, sizeof(top), "%s", "MEM");
-        percent = true;
-        break;
     case WD_WIDGET_DISK:
-        value = widget_disk_percent();
-        snprintf(top, sizeof(top), "%s", "DISK");
-        percent = true;
-        break;
-    case WD_WIDGET_NET: {
-        unsigned long long rate = widget_net_rate();
-        snprintf(top, sizeof(top), "%s", "NET");
-        if (rate >= 1048576ULL)
-            snprintf(bottom, sizeof(bottom), "%.1fM",
-                     (double)rate / 1048576.0);
-        else if (rate >= 1024ULL)
-            snprintf(bottom, sizeof(bottom), "%lluK", rate / 1024ULL);
-        else
-            snprintf(bottom, sizeof(bottom), "%lluB", rate);
-        break;
-    }
-    case WD_WIDGET_UPTIME: {
-        long long up = widget_uptime_seconds();
-        snprintf(top, sizeof(top), "%s", "UP");
-        if (up < 0)
-            snprintf(bottom, sizeof(bottom), "%s", "--");
-        else if (up >= 86400)
-            snprintf(bottom, sizeof(bottom), "%lldd%lldh", up / 86400,
-                     (up % 86400) / 3600);
-        else if (up >= 3600)
-            snprintf(bottom, sizeof(bottom), "%lldh%lldm", up / 3600,
-                     (up % 3600) / 60);
-        else
-            snprintf(bottom, sizeof(bottom), "%lldm", up / 60);
-        break;
-    }
+    case WD_WIDGET_NET:
+    case WD_WIDGET_UPTIME:
     case WD_WIDGET_BATTERY:
-        value = widget_battery_percent();
-        snprintf(top, sizeof(top), "%s", "BAT");
-        percent = true;
+        dock_widget_metric_text(it->widget_kind, top, sizeof(top), bottom,
+                                sizeof(bottom));
         break;
     default:
         break;
-    }
-    if (percent) {
-        if (value >= 0)
-            snprintf(bottom, sizeof(bottom), "%d%%", value);
-        else
-            snprintf(bottom, sizeof(bottom), "%s", "--");
     }
     double cx = x + w / 2.0;
     cairo_set_source_rgba(cr, 0.769, 0.780, 0.773, 0.95);
@@ -1480,9 +1549,7 @@ void dock_paint_widget_preview(cairo_t *cr, int kind, double x, double y,
     WdDockItem tmp;
     memset(&tmp, 0, sizeof(tmp));
     tmp.source = WD_ITEM_WIDGET;
-    /* Show a stable sample in settings previews; the dock tile itself cycles
-     * through all system metrics every three seconds. */
-    tmp.widget_kind = kind == WD_WIDGET_SYSMON ? WD_WIDGET_CPU : kind;
+    tmp.widget_kind = kind;
     tmp.x = (int)x;
     tmp.y = (int)y;
     tmp.w = (int)w;

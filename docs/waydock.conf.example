@@ -55,8 +55,8 @@ entry = widget|trash
 entry = widget|settings
 
 # 可用组件类型:
-#   datetime 时间日期（星期/日期 + 时间）
-#   sysmon   系统监视（CPU/内存/磁盘/网络/运行时间/电池轮换）
+#   datetime 时间日期长条（2 倍图标宽，星期/日期 + 时间）
+#   sysmon   系统监视长条（3 倍图标宽，六项指标同时显示）
 #   trash  回收站（空/满状态，点击查看内容）
 #   downloads 下载文件夹（显示数量，点击查看文件）
 #   settings  Waydock 设置（默认放在最右侧，点击打开设置）

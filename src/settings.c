@@ -1622,10 +1622,16 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
         else
             cairo_set_source_rgba(cr, M3_SURFACE_HIGHEST);
         cairo_fill(cr);
-        dock_paint_widget_preview(cr, kinds[i], wd->x + 5, wd->y + 5, 42, 42);
+        bool long_widget =
+            kinds[i] == WD_WIDGET_DATETIME || kinds[i] == WD_WIDGET_SYSMON;
+        int preview_w = long_widget ? 84 : 42;
+        dock_paint_widget_preview(cr, kinds[i], wd->x + 5, wd->y + 5,
+                                  preview_w, 42);
+        int label_x = wd->x + 5 + preview_w + 4;
         text_set_font(cr, 13.0, 0);
         cairo_set_source_rgba(cr, M3_ON_SURFACE);
-        draw_text_clip(cr, wd->x + 54, wd->y + 31, wd->w - 58, 13.0,
+        draw_text_clip(cr, label_x, wd->y + 31,
+                       wd->x + wd->w - label_x - 4, 13.0,
                        labels[i]);
     }
 
@@ -1656,8 +1662,13 @@ static void paint_widgets_page(WdSettings *s, cairo_t *cr) {
             cairo_fill(cr);
         }
         int kind = widget_kind_from_entry(s->cfg->layout[li]);
-        if (kind >= 0)
-            dock_paint_widget_preview(cr, kind, row->x + 3, row->y + 1, 30, 30);
+        int preview_kind = kind;
+        if (preview_kind == WD_WIDGET_DATETIME) preview_kind = WD_WIDGET_CLOCK;
+        else if (preview_kind == WD_WIDGET_SYSMON)
+            preview_kind = WD_WIDGET_CPU;
+        if (preview_kind >= 0)
+            dock_paint_widget_preview(cr, preview_kind, row->x + 3,
+                                      row->y + 1, 30, 30);
         char line[160];
         snprintf(line, sizeof(line), "%s",
                  widget_label_from_entry(s->cfg->layout[li]));
