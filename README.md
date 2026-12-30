@@ -7,7 +7,7 @@
 <p align="center">轻量、可自定义的原生 Wayland 停靠栏</p>
 
 <p align="center">
-  <strong>当前版本：0.2.0</strong> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
+  <strong>当前版本：0.2.0</strong> · <a href="https://github.com/ETC-yekong/Waydock/blob/main/CHANGELOG.md">更新日志</a> · <a href="https://github.com/ETC-yekong/Waydock">GitHub 仓库</a>
 </p>
 
 ---
